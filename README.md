@@ -1,55 +1,56 @@
 # Thermowatt Smart for Home Assistant
 
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://hacs.xyz)
+[![GitHub release](https://img.shields.io/github/v/release/m4dm4xcy/ha-thermowatt-smart)](https://github.com/m4dm4xcy/ha-thermowatt-smart/releases)
+
 Control and monitor Wi-Fi water heaters built on Thermowatt's smart
 electronics, such as the **Thermann Smart Electric** sold in Australia, from
-Home Assistant. The integration uses the same cloud service as the MyThermowatt /
-Thermann Control app, so nothing else needs installing: no add-on, no MQTT
-broker.
+Home Assistant. It uses the same cloud service as the MyThermowatt / Thermann
+Control app, so there is nothing else to install: no add-on, no MQTT broker.
 
-- Set up from the UI (Settings -> Devices & Services); no YAML.
+- Set up from the UI; no YAML.
 - Your password signs in once and is **never stored**. Home Assistant keeps
-  only the session tokens, in `.storage/core.config_entries`, which is plain
-  JSON, so treat Home Assistant backups as sensitive.
-- Polls gently and backs off when the cloud says no, so it doesn't use up
-  the account's daily request quota (see [Polling and rate limits](#polling-and-rate-limits)).
+  only the session tokens, in `.storage/core.config_entries` (plain JSON), so
+  treat Home Assistant backups as sensitive.
+- Polls gently and backs off when the cloud says no, so it doesn't use up the
+  account's daily request quota (see [Polling and rate limits](#polling-and-rate-limits)).
 - All requests go over verified HTTPS.
 
 ## Installation
 
-### HACS (as a custom repository)
-1. In HACS, open the ⋮ menu -> **Custom repositories**
-2. Add `https://github.com/m4dm4xcy/ha-thermowatt-smart`, category **Integration**
-3. Search for "Thermowatt Smart", install, restart Home Assistant. HACS installs the latest [release](https://github.com/m4dm4xcy/ha-thermowatt-smart/releases) and notifies you of new ones.
+### HACS (recommended)
 
-### By hand
-Copy `custom_components/thermowatt_smart/` into your `config/custom_components/` directory and restart Home Assistant.
+[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=m4dm4xcy&repository=ha-thermowatt-smart&category=integration)
 
-## Upgrading from "Thermann Smart" (0.9.x)
+1. In HACS, search for **Thermowatt Smart** (or use the button above).
+2. Select it, choose **Download**, then restart Home Assistant.
 
-Version 0.10.0 renamed the integration to **Thermowatt Smart** (domain
-`thermowatt_smart`, repository `ha-thermowatt-smart`), because it works with
-any heater on Thermowatt's cloud, not just Thermann's. Home Assistant sees it
-as a new integration, so move over once:
+HACS notifies you when a new [release](https://github.com/m4dm4xcy/ha-thermowatt-smart/releases) is available.
 
-1. Settings -> Devices & Services -> Thermann Smart -> the three dots ->
-   **Delete**.
-2. Remove the old repository from HACS (or delete
-   `config/custom_components/thermann/`) and restart Home Assistant.
-3. Install Thermowatt Smart as above and set it up again.
+<details>
+<summary>If it doesn't show up in the search: add it as a custom repository</summary>
 
-The entities normally come back with the same IDs (they follow the heater's
-name), so dashboards, automations and the Energy dashboard's history should
-carry on. The energy sensor's own total starts again from zero, and settings
-under **Configure** go back to their defaults.
+1. In HACS, open the ⋮ menu -> **Custom repositories**.
+2. Add `https://github.com/m4dm4xcy/ha-thermowatt-smart`, category **Integration**.
+3. Search for **Thermowatt Smart**, download it and restart Home Assistant.
+
+</details>
+
+### Manually
+
+Copy `custom_components/thermowatt_smart/` from the [latest release](https://github.com/m4dm4xcy/ha-thermowatt-smart/releases/latest) into your `config/custom_components/` folder and restart Home Assistant.
 
 ## Setup
 
-Go to Settings -> Devices & Services -> Add Integration, pick "Thermowatt
-Smart", and sign in with the email and password you use in the app.
+[![Add integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=thermowatt_smart)
 
-The form also has an "App version" field. Leave it alone unless sign-in
-fails: the cloud can refuse logins that claim an outdated app, so then set it
-to the version shown in your app's settings.
+Go to **Settings -> Devices & services -> Add integration**, pick
+**Thermowatt Smart**, and sign in with the email and password you use in the
+app.
+
+The form also has an **App version** field. Leave it as it is unless sign-in
+fails: the cloud can refuse logins that claim an outdated app, so then enter
+the version shown in your app's settings.
 
 ### A separate account for Home Assistant (recommended)
 
@@ -60,79 +61,144 @@ daily request quota.
 
 1. Create a second account in the app and share the heater with it. Sign in
    with it once and check it can change the mode and temperature.
-2. In Home Assistant: Settings -> Devices & Services -> Thermowatt Smart ->
-   the three dots -> **Reconfigure**, then sign in with the new account.
+2. In Home Assistant: **Settings -> Devices & services -> Thermowatt Smart ->
+   ⋮ -> Reconfigure**, and sign in with the new account.
 
-Reconfigure keeps everything: entities, names, areas, settings and the
-energy total. It refuses an account that doesn't have the heater. You can
-also use it to enter a new password for the same account.
+Reconfigure keeps everything: entities, names, areas, settings and the energy
+total. It refuses an account that doesn't have the heater. You can also use it
+to enter a new password or app version for the same account.
+
+### Options
+
+Under **Configure**:
+- **Heating element power (kW)** - used for the estimated energy sensor.
+- **Poll interval (seconds)** - 240-3600, default 300. See [Polling and rate limits](#polling-and-rate-limits).
 
 ## What you get
 
 One device per heater on your account, with:
 
 **Water heater**
-- Current and target temperature, with the allowed range read from the heater itself (20-70 °C on a Thermann Smart Electric)
-- Operation modes: Off, Eco, Manual, Auto, Holiday (`off`, `eco`, `manual`, `auto`, `holiday` in automations). "Off" is recognised whichever mode the heater was turned off from.
-- Target temperature shows what the heater is aiming for **right now**: your setpoint in manual; in auto, the schedule temperature during scheduled hours and the "T comfort auto" temperature outside them
-- The temperature control is only offered in **manual** mode. The Thermowatt API sets the temperature through manual mode, so changing it in any other mode would also switch the heater to manual and off its schedule. To change it, switch to manual first. The auto schedule and its temperatures are changed in the app.
-- Switching to manual uses the manual setpoint the heater itself reports. If it hasn't reported one, the switch is refused rather than sending a guessed temperature; switch in the app instead or try again after the next update.
-- Mode and temperature changes show in Home Assistant as soon as the heater's cloud accepts them; the next poll then shows what the heater actually reports. In eco, auto and holiday the target temperature updates at that poll, because it comes from the heater.
-- Attributes: `desired_temperature` (current target), `manual_setpoint`, `scheduled_temperature` (auto, during scheduled hours; called `schedule_comfort_temperature` before 0.9.10), `boost_temperature`, `time_remaining`, `frost_protection_temperature`, `demand_response_status`
+- Current and target temperature, with the allowed range read from the heater
+  itself (20-70 °C on a Thermann Smart Electric).
+- Operation modes: Off, Eco, Manual, Auto, Holiday (`off`, `eco`, `manual`,
+  `auto`, `holiday` in automations). "Off" is recognised whichever mode the
+  heater was turned off from.
+- The target temperature is what the heater is aiming for **right now**: your
+  setpoint in manual; in auto, the schedule temperature during scheduled hours
+  and the "T comfort auto" temperature outside them.
+- The temperature can only be set in **manual** mode. The Thermowatt cloud
+  sets the temperature through manual mode, so setting it in any other mode
+  would also take the heater off its schedule. Switch to manual first. The
+  auto schedule and its temperatures are changed in the app.
+- Switching to manual uses the manual setpoint the heater reports. If it
+  hasn't reported one yet, the switch is refused rather than sending a guessed
+  temperature; try again after the next update or switch in the app.
+- Changes show in Home Assistant as soon as the cloud accepts them; the next
+  poll then shows what the heater actually reports. In eco, auto and holiday
+  the target temperature updates at that poll, because it comes from the
+  heater.
+- Attributes: `desired_temperature` (current target), `manual_setpoint`,
+  `scheduled_temperature` (auto, during scheduled hours), `boost_temperature`,
+  `time_remaining`, `frost_protection_temperature`, `demand_response_status`.
 
 **Sensors**
-- `Temperature` - current water temperature
-- `Energy` - estimated kWh, from heating time x element power (set the element's kW under Configure). Only time between successful polls counts, so after an outage it can under-count but never over-count.
-- `Ambient temperature` (diagnostic)
-- `Wi-Fi signal` in dBm (diagnostic, disabled by default; enable it in the entity settings)
-- `API requests (24 h)` (diagnostic) - requests this integration sent to the Thermowatt cloud in the last 24 hours, split into status polls, token renewals, logins, commands and device-list fetches. Counted locally (costs nothing); it starts again when Home Assistant restarts (`counting_since`, `full_day`). Compare it with the app's daily-limit warnings.
-- `Time remaining` in minutes (diagnostic) - appears to be the heater's estimate of time left to reach the target while heating; 0 when idle
+- **Temperature** - current water temperature.
+- **Energy** - estimated kWh, from heating time x element power (set under
+  Configure). Only time between successful polls counts, so after an outage it
+  can under-count but never over-count. Works with the Energy dashboard.
+- **Ambient temperature** (diagnostic).
+- **Wi-Fi signal** in dBm (diagnostic, disabled by default).
+- **API requests (24 h)** (diagnostic) - requests this integration sent to the
+  Thermowatt cloud in the last 24 hours, split into status polls, token
+  renewals, logins, commands and device-list fetches. Counted locally, so it
+  costs nothing; it starts again when Home Assistant restarts
+  (`counting_since`, `full_day` attributes).
+- **Time remaining** in minutes (diagnostic) - appears to be the heater's
+  estimate of the time left to reach the target while heating; 0 when idle.
 
 **Binary sensors**
-- `Heating` - the element is on right now; raw device flags in the `status_flags` attribute
-- `Fault` (diagnostic) - on when the heater reports an error code; codes in the attributes
-- `Anti-legionella cycle` (diagnostic) - on while the heater runs its sanitation cycle (inferred from another project's observations)
-- `High ambient pause` (diagnostic) - heating is paused because it's too hot around the heater; it resumes by itself, so this isn't counted as a fault
-- `Boost` - boost is running (the same status bit the app uses)
+- **Heating** - the element is on right now; raw device flags in the
+  `status_flags` attribute.
+- **Boost** - boost is running.
+- **Fault** (diagnostic) - on when the heater reports an error code; the codes
+  are in the attributes.
+- **Anti-legionella cycle** (diagnostic) - on while the heater runs its
+  sanitation cycle (inferred from another project's observations).
+- **High ambient pause** (diagnostic) - heating is paused because it's too hot
+  around the heater. It resumes by itself, so it isn't counted as a fault.
 
-On Home Assistant 2026.3 and later the integration shows the Thermowatt logo, with a light version for dark themes. The device page also shows the heater and Wi-Fi module firmware versions, and offers **Download diagnostics** for bug reports (email, tokens, serial numbers and names are removed).
+The device page shows the heater and Wi-Fi module firmware versions and offers
+**Download diagnostics** for bug reports (email, tokens, serial numbers and
+names are removed).
 
-Everything comes from one `/status` request per heater per poll; extra entities don't add requests.
+Everything comes from one `/status` request per heater per poll; extra
+entities don't add requests.
 
 ## Polling and rate limits
 
-Thermowatt's cloud has an undocumented **daily request quota** per account, shared with the app. Other projects measured a "Daily request limit exceeded" rejection after about **470 requests in a day**, and repeated rejections at 60 s polling (~1,500 requests a day). This integration:
+Thermowatt's cloud has an undocumented **daily request quota** per account,
+shared with the app. Other projects saw a "Daily request limit exceeded"
+rejection after about **470 requests in a day**, and repeated rejections when
+polling every 60 s (~1,500 requests a day). This integration:
 
-- Polls `/status` once per heater every **300 s (5 min)** by default: about 290 requests a day plus token refreshes, leaving room for the app. Configurable under Configure, **240-3600 s**; a value saved by an older version below 240 s is raised to 240 s, and the Configure form starts at 240 s. Recommended: 300 s or more. If the form shows old text such as "30-3600", refresh the browser page.
-- Recognises quota exhaustion however the API reports it: HTTP 429, or the more common HTTP 200 reply `{"success": false, "error": "Daily request limit exceeded"}`. Any other `success: false` reply counts as a failure too, never as a reading or a successful command.
-- After the daily quota runs out, checks **once an hour** until it resets (the reset time is unknown), logs a warning and shows a notice under **Settings → Repairs**, which clears itself when readings resume. Other errors back off by doubling up to 15 min, honouring `Retry-After`. Polling returns to normal after the next good reading.
-- Doesn't poll after a command: the cloud still reports the old state for a while, so a poll would cost a request and show stale values. The change is shown straight away instead.
-- Refuses commands while the account is rate limited (nothing is queued or retried later), so they don't spend more of the quota.
-- If Home Assistant restarts while the account is rate limited, the integration still starts (using the heater list from the last successful start), shows the entities as unavailable and waits for the backoff. It doesn't ask for your password again.
-- Never retries a password login on its own. If the session can't be refreshed, polling stops and Home Assistant asks you to re-authenticate.
-- Saves the session tokens, so restarting Home Assistant doesn't send a new login.
-- Renews the session token shortly **before** it expires (it lasts about 30 minutes), instead of waiting for a request to be rejected. At 300 s polling that's about 340 requests a day instead of about 385. If the token's expiry can't be read, it falls back to renewing after a rejection.
-- Does not store your password. If the session can't be refreshed (for example after a long outage), Home Assistant shows a **Re-authenticate** prompt and you enter it again.
+- Polls `/status` once per heater every **5 minutes** by default: about 340
+  requests a day including token renewals, leaving room for the app.
+  Configurable from 240 to 3600 s; 300 s or more is recommended.
+- Renews the session token shortly **before** it expires (it lasts about 30
+  minutes) instead of waiting for a request to be rejected.
+- Recognises quota exhaustion however the cloud reports it: HTTP 429, or the
+  more common HTTP 200 reply `{"success": false, "error": "Daily request limit
+  exceeded"}`. Any other `success: false` reply counts as a failure too.
+- After the daily quota runs out, checks **once an hour** until it resets,
+  logs a warning and shows a notice under **Settings -> Repairs**, which clears
+  itself when readings resume. Other errors back off by doubling up to 15
+  minutes, honouring `Retry-After`. Polling returns to normal after the next
+  good reading.
+- Refuses commands while the account is rate limited (nothing is queued or
+  retried later), so they don't spend more of the quota.
+- Doesn't poll after a command: the cloud still reports the old state for a
+  while, so a poll would cost a request and show stale values.
+- If Home Assistant restarts while the account is rate limited, the
+  integration still starts with the heaters it knew, shows the entities as
+  unavailable and waits, without asking for your password.
+- Never sends a password login on its own, and keeps the session across
+  restarts. If the session can't be renewed (for example after a long outage),
+  polling stops and Home Assistant shows a **Re-authenticate** prompt.
 
-If your account was locked, wait until you can sign in to the app again before re-authenticating. If you see the app's daily-limit warning, raise the poll interval and keep the app closed when you're not using it: it refreshes about every 20 s while open.
+If your account was locked, wait until you can sign in to the app again before
+re-authenticating. If the app warns about the daily limit, raise the poll
+interval and keep the app closed when you're not using it: it refreshes about
+every 20 s while open.
 
 ## Known limitations
 
-- It needs the internet: when Thermowatt's cloud or your connection is down, Home Assistant can't reach the heater, just like the app.
-- Thermowatt doesn't publish this API; the integration does what the app does. If Thermowatt changes it, things can stop working without warning. If sign-in starts failing after an app update, first set the new app version under **Reconfigure**.
-- An independent project: not made, supported or endorsed by Thermowatt, Thermann, Rheem or Ariston.
+- It needs the internet: when Thermowatt's cloud or your connection is down,
+  Home Assistant can't reach the heater, just like the app.
+- Thermowatt doesn't publish this API; the integration does what the app does.
+  If Thermowatt changes it, things can stop working without warning. If
+  sign-in starts failing after an app update, enter the new app version under
+  **Reconfigure**.
+- Boost, holiday end dates and the auto schedule can't be changed from Home
+  Assistant yet; use the app.
+
+Report problems in [this repository's issues](https://github.com/m4dm4xcy/ha-thermowatt-smart/issues).
 
 ## Credits
 
-This project builds on:
+This project builds on
+[waterheater-dev/ha-thermowatt-heater](https://github.com/waterheater-dev/ha-thermowatt-heater),
+the original add-on that reverse-engineered the Thermowatt cloud API, and
+[MitchellSaunders/ha-thermann](https://github.com/MitchellSaunders/ha-thermann),
+which ported it to a native integration. It has since been rewritten from the
+ground up.
 
-- [waterheater-dev/ha-thermowatt-heater](https://github.com/waterheater-dev/ha-thermowatt-heater) - the original Home Assistant add-on that reverse-engineered the Thermowatt cloud API.
-- [MitchellSaunders/ha-thermann](https://github.com/MitchellSaunders/ha-thermann) - the port of that add-on to a native integration, which this repository was forked from.
-
-Since then it has been rewritten from the ground up (version 0.9.11), with rate-limit-safe polling and login handling, no stored password, re-authentication, device-reported limits, fault and diagnostic sensors, and Home Assistant 2026.11 support. Report problems in [this repository's issues](https://github.com/m4dm4xcy/ha-thermowatt-smart/issues), not upstream.
-
-Thermowatt and its logo are trademarks of Thermowatt S.p.A., used only to identify the heaters this integration works with. This is an independent project, not made or endorsed by Thermowatt.
+Thermowatt and its logo are trademarks of Thermowatt S.p.A., used only to
+identify the heaters this integration works with. This is an independent
+project, not made, supported or endorsed by Thermowatt, Thermann, Rheem or
+Ariston.
 
 ## License
 
-[MIT](LICENSE), for the code and documentation in this repository, which were rewritten for version 0.9.11. The Thermowatt logo in `custom_components/thermowatt_smart/brand/` is Thermowatt's trademark and is not covered by the licence.
+[MIT](LICENSE). The Thermowatt logo in `custom_components/thermowatt_smart/brand/`
+is Thermowatt's trademark and is not covered by the licence.
