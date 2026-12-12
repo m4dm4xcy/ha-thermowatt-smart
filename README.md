@@ -163,8 +163,9 @@ polling every 60 s (~1,500 requests a day). This integration:
   integration still starts with the heaters it knew, shows the entities as
   unavailable and waits, without asking for your password.
 - Never sends a password login on its own, and keeps the session across
-  restarts. If the session can't be renewed (for example after a long outage),
-  polling stops and Home Assistant shows a **Re-authenticate** prompt.
+  restarts. Cloud outages and server errors are retried with the backoff
+  above. Only if the cloud refuses to renew the session does polling stop and
+  Home Assistant show a **Re-authenticate** prompt.
 
 If your account was locked, wait until you can sign in to the app again before
 re-authenticating. If the app warns about the daily limit, raise the poll

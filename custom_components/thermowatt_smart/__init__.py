@@ -215,10 +215,15 @@ def _trim_email(hass: HomeAssistant, entry: ConfigEntry) -> None:
     if entry.title == email:
         changes["title"] = trimmed
     unique_id = trimmed.lower()
-    if entry.unique_id != unique_id and not any(
-        other.unique_id == unique_id for other in hass.config_entries.async_entries(DOMAIN)
-    ):
-        changes["unique_id"] = unique_id
+    if entry.unique_id != unique_id:
+        if any(other.unique_id == unique_id for other in hass.config_entries.async_entries(DOMAIN)):
+            _LOGGER.warning(
+                "%s is set up twice in Thermowatt Smart; both entries poll the same "
+                "account and share its daily quota. Delete one of them.",
+                trimmed,
+            )
+        else:
+            changes["unique_id"] = unique_id
     hass.config_entries.async_update_entry(entry, **changes)
 
 

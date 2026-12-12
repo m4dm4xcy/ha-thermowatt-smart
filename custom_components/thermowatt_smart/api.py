@@ -293,6 +293,11 @@ class ThermowattClient:
         A failed refresh is not fatal: the request goes ahead with the current
         token and the 401 path handles it. A rate limit propagates, so nothing
         more is sent while the quota is exhausted.
+
+        Once the token has expired, the request could only get a 401 and a
+        second refresh, so the outcome of this one stands: a refusal raises
+        ThermowattAuthError, a server error ThermowattApiError. The spacing
+        doesn't apply then, since the 401 path would refresh anyway.
         """
         expiry = _jwt_expiry(self._access_token)
         if expiry is None:
@@ -300,7 +305,8 @@ class ThermowattClient:
         now = time.time()
         if expiry - now > self.refresh_margin:
             return
-        if now - self._last_early_refresh < _MIN_EARLY_REFRESH_SPACING:
+        expired = expiry <= now
+        if not expired and now - self._last_early_refresh < _MIN_EARLY_REFRESH_SPACING:
             return
         self._last_early_refresh = now
         try:
@@ -308,14 +314,14 @@ class ThermowattClient:
         except ThermowattRateLimitError:
             raise
         except ThermowattApiError as err:
-            if expiry <= now:
-                # The token has already expired: the request would only get
-                # a 401 and a second refresh. Stop here; one request spent.
+            if expired:
                 raise
             _LOGGER.debug("Early token refresh failed (%s); continuing with the current token", err)
             return
         if refreshed:
             _LOGGER.debug("Refreshed the access token %.0f s before it expired", expiry - now)
+        elif expired:
+            raise ThermowattAuthError("Session expired and token refresh failed")
         else:
             _LOGGER.debug("Early token refresh failed; continuing with the current token")
 
