@@ -185,6 +185,7 @@ every 20 s while open.
 
 Report problems in [this repository's issues](https://github.com/m4dm4xcy/ha-thermowatt-smart/issues).
 Report security problems privately instead; see [SECURITY.md](SECURITY.md).
+Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Credits
 
