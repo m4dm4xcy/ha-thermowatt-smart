@@ -184,6 +184,7 @@ every 20 s while open.
   Assistant yet; use the app.
 
 Report problems in [this repository's issues](https://github.com/m4dm4xcy/ha-thermowatt-smart/issues).
+Report security problems privately instead; see [SECURITY.md](SECURITY.md).
 
 ## Credits
 

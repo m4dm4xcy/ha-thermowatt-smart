@@ -1,0 +1,10 @@
+# Keeps the actions used by the workflows up to date. The integration itself
+# has no Python dependencies (Home Assistant bundles `requests`).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: "CI"

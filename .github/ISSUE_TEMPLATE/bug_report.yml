@@ -1,0 +1,57 @@
+name: Bug report
+description: Something in the integration doesn't work as expected.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Please check the [README](https://github.com/m4dm4xcy/ha-thermowatt-smart#readme) first, especially *Polling and rate limits*: many problems come from the account's daily request quota.
+
+        **Security problems:** please don't open an issue. Use [Report a vulnerability](https://github.com/m4dm4xcy/ha-thermowatt-smart/security/advisories/new) instead.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: What you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+  - type: input
+    id: version
+    attributes:
+      label: Integration version
+      description: Settings → Devices & services → Thermowatt Smart, or HACS.
+      placeholder: "0.10.2"
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      description: Settings → About.
+      placeholder: "2026.12.0"
+    validations:
+      required: true
+  - type: input
+    id: heater
+    attributes:
+      label: Heater brand and model
+      placeholder: "Thermann Smart Electric 80 L"
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        On the device page, open the ⋮ menu and choose **Download diagnostics**, then drag the file here. Email, tokens, serial numbers and heater names are removed from it automatically.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log lines
+      description: Relevant lines from Settings → System → Logs. Remove your email address if it appears.
+      render: text
