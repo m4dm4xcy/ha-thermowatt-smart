@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import base64
 from collections import deque
+from collections.abc import Callable
 import datetime
 import json
 import logging
@@ -165,6 +166,9 @@ class ThermowattClient:
         self._sent: deque[tuple[float, str]] = deque()
         self._sent_lock = threading.Lock()  # read from the event loop, written from workers
         self.counting_since: float = time.time()
+        # Today's date for the holiday end date. The coordinator replaces it
+        # with Home Assistant's time zone, which may differ from the host's.
+        self.local_date: Callable[[], datetime.date] = datetime.date.today
 
     # ------------------------------------------------------------------ tokens
 
@@ -241,7 +245,13 @@ class ThermowattClient:
             self._store_tokens(resp, on_error=ThermowattApiError)
 
     def _refresh_locked(self) -> bool:
-        """Try to refresh the access token once. Caller must hold the lock."""
+        """Try to refresh the access token once. Caller must hold the lock.
+
+        False means the cloud refused the refresh token (the session is
+        dead). A server error (5xx) says nothing about the session, so it
+        raises ThermowattApiError instead: the caller backs off and tries
+        again later rather than asking the user to sign in again.
+        """
         if self._refresh_token is None or self._refresh_token == "":
             return False
         body = dict(username=self._email, refreshToken=self._refresh_token)
@@ -255,6 +265,8 @@ class ThermowattClient:
             return False
         if resp.status_code == 200:
             return self._store_tokens(resp, on_error=None)
+        if resp.status_code >= 500:
+            raise ThermowattApiError(f"Token refresh failed: HTTP {resp.status_code}")
         _LOGGER.debug("Token refresh failed: HTTP %s", resp.status_code)
         return False
 
@@ -289,7 +301,14 @@ class ThermowattClient:
         if now - self._last_early_refresh < _MIN_EARLY_REFRESH_SPACING:
             return
         self._last_early_refresh = now
-        if self._refresh_locked():
+        try:
+            refreshed = self._refresh_locked()
+        except ThermowattRateLimitError:
+            raise
+        except ThermowattApiError as err:
+            _LOGGER.debug("Early token refresh failed (%s); continuing with the current token", err)
+            return
+        if refreshed:
             _LOGGER.debug("Refreshed the access token %.0f s before it expired", expiry - now)
         else:
             _LOGGER.debug("Early token refresh failed; continuing with the current token")
@@ -365,7 +384,7 @@ class ThermowattClient:
             self.set_temperature(serial, current_setpoint)
             return
         if mode == "holiday":
-            ends = datetime.date.today() + datetime.timedelta(days=_HOLIDAY_DAYS)
+            ends = self.local_date() + datetime.timedelta(days=_HOLIDAY_DAYS)
             self._request("POST", "/holiday", serial=serial, json={"end_date": ends.isoformat()})
             return
         if mode not in _BARE_MODE_ENDPOINTS:

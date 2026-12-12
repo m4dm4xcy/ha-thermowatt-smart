@@ -7,7 +7,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ThermowattCoordinator
-from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN
+from .const import CMD_FAMILIES, CMD_ON_BIT, DEFAULT_ELEMENT_KW, DOMAIN, MAX_ELEMENT_KW, MIN_ELEMENT_KW
 
 
 def as_int(value: Any) -> int | None:
@@ -23,6 +23,18 @@ def as_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def valid_element_kw(value: Any) -> float:
+    """The saved element power if it is in range, else the default.
+
+    Older versions accepted any number; zero or a negative value would make
+    the energy total stand still or go down.
+    """
+    kw = as_float(value)
+    if kw is None or not MIN_ELEMENT_KW <= kw <= MAX_ELEMENT_KW:
+        return DEFAULT_ELEMENT_KW
+    return kw
 
 
 def decode_mode(cmd: Any) -> str | None:

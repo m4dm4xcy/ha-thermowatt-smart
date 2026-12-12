@@ -27,8 +27,8 @@ from homeassistant.util import dt as dt_util
 
 from . import ThermowattCoordinator
 from .api import REQUEST_KINDS
-from .const import CONF_ELEMENT_KW, DEFAULT_ELEMENT_KW, DOMAIN
-from .entity import ThermowattEntity, as_float, as_int
+from .const import CONF_ELEMENT_KW, DOMAIN
+from .entity import ThermowattEntity, as_float, as_int, valid_element_kw
 
 # WaterHeaterSts bit 0: the element is heating.
 HEATING_BIT = 0x01
@@ -85,7 +85,7 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coordinator: ThermowattCoordinator = hass.data[DOMAIN][entry.entry_id]
-    kw = entry.options.get(CONF_ELEMENT_KW, DEFAULT_ELEMENT_KW)
+    kw = valid_element_kw(entry.options.get(CONF_ELEMENT_KW))
     new: list[SensorEntity] = []
     for serial in coordinator.devices:
         new.extend(ThermowattStatusSensor(coordinator, serial, desc) for desc in STATUS_SENSORS)
@@ -159,7 +159,7 @@ class ThermowattEnergySensor(ThermowattEntity, RestoreSensor):
 
     No meter is involved. Between two successful polls, if the second one
     says the element is on, the element's rated power (Configure, default
-    3.6 kW) counts for the time in between. Rough tracking only; it can
+    3 kW) counts for the time in between. Rough tracking only; it can
     under-count after outages and never counts time it has no reading for.
     """
 

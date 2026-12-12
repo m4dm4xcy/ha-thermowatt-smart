@@ -71,7 +71,7 @@ to enter a new password or app version for the same account.
 ### Options
 
 Under **Configure**:
-- **Heating element power (kW)** - used for the estimated energy sensor.
+- **Heating element power (kW)** - 0.5-10, default 3; used for the estimated energy sensor.
 - **Poll interval (seconds)** - 240-3600, default 300. See [Polling and rate limits](#polling-and-rate-limits).
 
 ## What you get

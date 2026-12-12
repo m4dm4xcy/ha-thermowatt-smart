@@ -51,11 +51,13 @@ CMD_FAMILIES = {
 OPERATION_MODES = ["off", *CMD_FAMILIES.values()]
 
 # Used only when /status lacks the heater's own T_set_min / T_set_max
-# (20 / 70 on a Thermann Smart Electric). The default setpoint is what
-# "manual" uses before any setpoint has been seen.
+# (20 / 70 on a Thermann Smart Electric).
 MIN_TEMP, MAX_TEMP = 20, 70
 
 # Heating element power for the estimated energy sensor (options flow).
-# Thermann's electric models commonly use a 3.6 kW element.
+# The default is the owner's choice (2026-12-12); the range keeps the
+# energy total sensible (it must never decrease).
 CONF_ELEMENT_KW: Final = "element_kw"
-DEFAULT_ELEMENT_KW: Final = 3.6
+DEFAULT_ELEMENT_KW: Final = 3.0
+MIN_ELEMENT_KW: Final = 0.5
+MAX_ELEMENT_KW: Final = 10.0

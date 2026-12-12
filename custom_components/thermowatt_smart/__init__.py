@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
 
 from .api import ThermowattApiError, ThermowattAuthError, ThermowattClient, ThermowattRateLimitError
 from .const import (
@@ -81,6 +82,8 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self.client: ThermowattClient = client
         # Refresh the token early enough that one poll lands before expiry.
         client.refresh_margin = self._base_interval.total_seconds() + 60
+        # Dates sent to the cloud (holiday end) follow Home Assistant's time zone.
+        client.local_date = lambda: dt_util.now().date()
         self.devices = {d["seriale"]: d.get("nome", "Boiler") for d in devices if d.get("seriale")}
         # /user-info "type", e.g. "TMEC"; shown as the model ID on the device page.
         self.device_types = {d["seriale"]: d.get("type") for d in devices if d.get("seriale")}
@@ -271,7 +274,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator = ThermowattCoordinator(hass, entry, client, devices)
     if rate_limited is None:
-        await coordinator.async_config_entry_first_refresh()
+        try:
+            await coordinator.async_config_entry_first_refresh()
+        except ConfigEntryNotReady:
+            # A rate limit on the first status read has already set the
+            # coordinator's backoff and Repairs notice. Load and wait for it:
+            # failing here would let Home Assistant's setup retry spend the
+            # quota again every few minutes. Other errors keep that retry.
+            if not coordinator.rate_limited:
+                raise
+            _LOGGER.warning(
+                "Thermowatt is rate limiting this account; waiting %s before the next poll",
+                coordinator.update_interval,
+            )
     else:
         coordinator.async_start_rate_limited(rate_limited)
 

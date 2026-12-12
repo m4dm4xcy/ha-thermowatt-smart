@@ -22,12 +22,14 @@ from .const import (
     CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
     DEFAULT_APP_VERSION,
-    DEFAULT_ELEMENT_KW,
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
+    MAX_ELEMENT_KW,
     MAX_POLL_INTERVAL,
+    MIN_ELEMENT_KW,
     MIN_POLL_INTERVAL,
 )
+from .entity import valid_element_kw
 
 # Masked input, so the password isn't shown while it is typed.
 _PASSWORD_SELECTOR = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
@@ -115,7 +117,7 @@ class ThermowattConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is None:
             return self.async_show_form(step_id="user", data_schema=_account_schema())
 
-        email = user_input[CONF_EMAIL]
+        email = user_input[CONF_EMAIL].strip()
         await self.async_set_unique_id(email.lower())
         self._abort_if_unique_id_configured()
         # A new install ID for this entry; reauth and reconfigure keep it.
@@ -246,13 +248,14 @@ class ThermowattOptionsFlow(config_entries.OptionsFlow):
             # the handler is the entry ID in every supported version.
             entry = self.hass.config_entries.async_get_entry(self.handler)
             current = dict(entry.options) if entry else {}
-            element_kw = current.get(CONF_ELEMENT_KW, DEFAULT_ELEMENT_KW)
+            element_kw = valid_element_kw(current.get(CONF_ELEMENT_KW))
             # Older versions allowed shorter intervals; start the form at the
             # interval actually in use so it can be saved unchanged.
             interval = max(current.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL), MIN_POLL_INTERVAL)
             interval_range = vol.Range(min=MIN_POLL_INTERVAL, max=MAX_POLL_INTERVAL)
+            kw_range = vol.Range(min=MIN_ELEMENT_KW, max=MAX_ELEMENT_KW)
             form = vol.Schema({
-                vol.Required(CONF_ELEMENT_KW, default=element_kw): vol.Coerce(float),
+                vol.Required(CONF_ELEMENT_KW, default=element_kw): vol.All(vol.Coerce(float), kw_range),
                 vol.Required(CONF_POLL_INTERVAL, default=interval): vol.All(vol.Coerce(int), interval_range),
             })
             return self.async_show_form(step_id="init", data_schema=form)
