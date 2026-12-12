@@ -264,7 +264,9 @@ class ThermowattClient:
             _LOGGER.debug("Token refresh refused: %s", error)
             return False
         if resp.status_code == 200:
-            return self._store_tokens(resp, on_error=None)
+            # A 200 without readable tokens (e.g. a gateway's error page) is
+            # not a refusal either: transient, like a 5xx.
+            return self._store_tokens(resp, on_error=ThermowattApiError)
         if resp.status_code >= 500:
             raise ThermowattApiError(f"Token refresh failed: HTTP {resp.status_code}")
         _LOGGER.debug("Token refresh failed: HTTP %s", resp.status_code)
@@ -280,7 +282,7 @@ class ThermowattClient:
         except (KeyError, ValueError, TypeError) as err:
             if on_error is None:
                 return False
-            raise on_error(f"Login reply without tokens: {err}") from err
+            raise on_error(f"Sign-in reply without tokens: {err}") from err
         return True
 
     # ------------------------------------------------------------------ requests
@@ -306,6 +308,10 @@ class ThermowattClient:
         except ThermowattRateLimitError:
             raise
         except ThermowattApiError as err:
+            if expiry <= now:
+                # The token has already expired: the request would only get
+                # a 401 and a second refresh. Stop here; one request spent.
+                raise
             _LOGGER.debug("Early token refresh failed (%s); continuing with the current token", err)
             return
         if refreshed:

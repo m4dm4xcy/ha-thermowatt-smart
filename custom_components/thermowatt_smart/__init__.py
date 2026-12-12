@@ -200,8 +200,31 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         return data
 
 
+@callback
+def _trim_email(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Remove spaces that versions before 0.10.2 kept around the email.
+
+    Runs before the update listener is added, so it doesn't reload. The
+    unique ID follows unless another entry already has the trimmed one.
+    """
+    email = entry.data[CONF_EMAIL]
+    trimmed = email.strip()
+    if trimmed == email:
+        return
+    changes: dict = {"data": {**entry.data, CONF_EMAIL: trimmed}}
+    if entry.title == email:
+        changes["title"] = trimmed
+    unique_id = trimmed.lower()
+    if entry.unique_id != unique_id and not any(
+        other.unique_id == unique_id for other in hass.config_entries.async_entries(DOMAIN)
+    ):
+        changes["unique_id"] = unique_id
+    hass.config_entries.async_update_entry(entry, **changes)
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Start one account: reuse its session, read its heaters, start polling."""
+    _trim_email(hass, entry)
     data = entry.data
     # A password is only stored by versions before 0.3.0; it is deleted
     # below as soon as there is a working session.
@@ -283,7 +306,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             # quota again every few minutes. Other errors keep that retry.
             if not coordinator.rate_limited:
                 raise
-            _LOGGER.warning(
+            # The coordinator has already logged the warning.
+            _LOGGER.debug(
                 "Thermowatt is rate limiting this account; waiting %s before the next poll",
                 coordinator.update_interval,
             )
