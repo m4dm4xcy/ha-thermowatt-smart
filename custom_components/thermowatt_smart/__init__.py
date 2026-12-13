@@ -1,7 +1,7 @@
 """The Thermowatt Smart integration (Thermowatt-based smart electric water heaters)."""
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 import logging
 
 from homeassistant.config_entries import ConfigEntry
@@ -14,6 +14,7 @@ from homeassistant.util import dt as dt_util
 
 from .api import ThermowattApiError, ThermowattAuthError, ThermowattClient, ThermowattRateLimitError
 from .const import (
+    COMMAND_HOLD_SECONDS,
     CONF_ACCESS_TOKEN,
     CONF_APP_VERSION,
     CONF_DEVICE_UUID,
@@ -95,6 +96,42 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # True from a rate-limit/quota rejection until the next good poll.
         # Commands are refused meanwhile, so they don't spend more quota.
         self.rate_limited = False
+        # Per heater: the /status fields of accepted commands that the cloud
+        # hasn't reported yet, and until when to keep showing them.
+        self._commanded: dict[str, tuple[dict[str, str], datetime]] = {}
+
+    @callback
+    def async_hold_commanded(self, serial: str, changes: dict[str, str], replace: bool = False) -> None:
+        """Keep showing an accepted command until the cloud reports it.
+
+        Right after a command the cloud still answers /status with the old
+        state, so a poll landing then would undo the command on screen (and
+        mislead automations) until the poll after. Polls inside
+        COMMAND_HOLD_SECONDS keep these values unless they already match.
+        `replace` drops fields held from earlier commands (a mode change
+        makes an earlier manual target meaningless).
+        """
+        held = {} if replace or serial not in self._commanded else dict(self._commanded[serial][0])
+        held.update(changes)
+        self._commanded[serial] = (held, dt_util.utcnow() + timedelta(seconds=COMMAND_HOLD_SECONDS))
+
+    def _apply_commanded(self, data: dict[str, dict]) -> dict[str, dict]:
+        """Overlay held commands on a fresh reading; drop them once confirmed or expired."""
+        now = dt_util.utcnow()
+        for serial, (held, until) in list(self._commanded.items()):
+            reading = data.get(serial)
+            if reading is None:
+                continue
+            if all(reading.get(field) == value for field, value in held.items()):
+                del self._commanded[serial]  # the cloud has caught up
+            elif now >= until:
+                # Not applied in time: show what the heater reports.
+                _LOGGER.debug("Thermowatt %s didn't report the command %s; showing its state", serial, held)
+                del self._commanded[serial]
+            else:
+                _LOGGER.debug("Thermowatt %s still reports the pre-command state; keeping %s", serial, held)
+                reading.update(held)
+        return data
 
     @property
     def base_interval(self) -> timedelta:
@@ -197,7 +234,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         if self.update_interval != self._base_interval:
             _LOGGER.info("Thermowatt poll recovered; back to %s interval", self._base_interval)
             self.update_interval = self._base_interval
-        return data
+        return self._apply_commanded(data)
 
 
 @callback

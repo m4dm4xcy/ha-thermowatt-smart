@@ -166,18 +166,23 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
             raise HomeAssistantError(f"Thermowatt command failed: {err}") from err
         # No status poll here: right after a command the cloud still reports
         # the old state, so a poll would cost a request and show stale values.
+        # A scheduled poll landing in that gap is handled by the coordinator's
+        # hold (_async_show_commanded).
 
     @callback
-    def _async_show_commanded(self, changes: dict[str, str]) -> None:
+    def _async_show_commanded(self, changes: dict[str, str], replace: bool = False) -> None:
         """Show an accepted command now instead of after the next poll.
 
         Patches this heater's last /status in place (values as strings, like
-        the API). The next poll replaces it with what the heater reports, so
-        a command the heater didn't apply is corrected then.
+        the API) and asks the coordinator to hold these values: a poll in
+        the next few seconds still gets the pre-command state from the
+        cloud and must not undo them. Once the hold expires, polls show what
+        the heater reports, so a command it didn't apply is corrected then.
         """
         status = self.status
         if not status:
             return
+        self.coordinator.async_hold_commanded(self._serial, changes, replace=replace)
         status.update(changes)
         self.async_write_ha_state()
 
@@ -219,10 +224,10 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         elif operation_mode in MODE_CMD:
             # The target in eco/auto/holiday comes from the heater; leave it
             # until the next poll.
-            self._async_show_commanded({"Cmd": str(MODE_CMD[operation_mode])})
+            self._async_show_commanded({"Cmd": str(MODE_CMD[operation_mode])}, replace=True)
         elif operation_mode == "off":
             # Off = the current family with the on bit cleared. If the current
             # Cmd is unknown, don't guess; the next poll shows it.
             cmd = as_int(self.status.get("Cmd"))
             if cmd is not None and (cmd & ~CMD_ON_BIT) in CMD_FAMILIES:
-                self._async_show_commanded({"Cmd": str(cmd & ~CMD_ON_BIT)})
+                self._async_show_commanded({"Cmd": str(cmd & ~CMD_ON_BIT)}, replace=True)

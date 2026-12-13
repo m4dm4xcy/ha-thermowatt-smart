@@ -94,10 +94,12 @@ One device per heater on your account, with:
 - Switching to manual uses the manual setpoint the heater reports. If it
   hasn't reported one yet, the switch is refused rather than sending a guessed
   temperature; try again after the next update or switch in the app.
-- Changes show in Home Assistant as soon as the cloud accepts them; the next
-  poll then shows what the heater actually reports. In eco, auto and holiday
-  the target temperature updates at that poll, because it comes from the
-  heater.
+- Changes show in Home Assistant as soon as the cloud accepts them. For 90
+  seconds after a command, a poll that still shows the old state (the cloud
+  takes a few seconds to catch up) doesn't undo it; after that, polls show
+  what the heater actually reports, so a change the heater didn't apply is
+  corrected. In eco, auto and holiday the target temperature updates at the
+  next poll, because it comes from the heater.
 - Attributes: `desired_temperature` (current target), `manual_setpoint`,
   `scheduled_temperature` (auto, during scheduled hours), `boost_temperature`,
   `time_remaining`, `frost_protection_temperature`, `demand_response_status`.

@@ -27,6 +27,12 @@ MAX_POLL_INTERVAL = 3600
 # (reset time unknown; one probe an hour costs at most 24 requests a day).
 MAX_BACKOFF_INTERVAL = 900
 QUOTA_BACKOFF_INTERVAL = 3600
+# After an accepted command the cloud keeps reporting the old state for a few
+# seconds (seen: 2-6 s). A poll inside this window that doesn't show the
+# command yet keeps the commanded values. Shorter than MIN_POLL_INTERVAL, so
+# it holds back at most one scheduled poll; a command the heater didn't apply
+# shows on the poll after that.
+COMMAND_HOLD_SECONDS = 90
 
 # Keys under which tokens are persisted in the config entry, so a restart
 # refreshes the session instead of sending a new password login.
