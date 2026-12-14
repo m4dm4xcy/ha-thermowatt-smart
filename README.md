@@ -89,8 +89,25 @@ One device per heater on your account, with:
   and the "T comfort auto" temperature outside them.
 - The temperature can only be set in **manual** mode. The Thermowatt cloud
   sets the temperature through manual mode, so setting it in any other mode
-  would also take the heater off its schedule. Switch to manual first. The
+  would also take the heater off its schedule. In another mode,
+  `water_heater.set_temperature` is refused unless it also asks for manual
+  (`operation_mode: manual`); any other `operation_mode` is refused. The
   auto schedule and its temperatures are changed in the app.
+- To switch to manual at a new temperature (from off, auto or any other
+  mode), use one `water_heater.set_temperature` call with
+  `operation_mode: manual`. It is a single request that turns the heater on
+  in manual at that temperature, so the heater never runs at the previous
+  setpoint first:
+  ```yaml
+  action: water_heater.set_temperature
+  target:
+    entity_id: water_heater.thermann
+  data:
+    temperature: 35
+    operation_mode: manual
+  ```
+  Calling `set_operation_mode: manual` and then `set_temperature` also works,
+  but costs two requests and runs at the old setpoint in between.
 - Switching to manual uses the manual setpoint the heater reports. If it
   hasn't reported one yet, the switch is refused rather than sending a guessed
   temperature; try again after the next update or switch in the app.

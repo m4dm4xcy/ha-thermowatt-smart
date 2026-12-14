@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Any
 
 from homeassistant.components.water_heater import (
+    ATTR_OPERATION_MODE,
     WaterHeaterEntity,
     WaterHeaterEntityFeature,
 )
@@ -121,16 +122,16 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
 
     @property
     def supported_features(self) -> WaterHeaterEntityFeature:
-        """Offer the temperature control only in manual mode.
+        """Mode and temperature, in every mode.
 
-        The API sets the temperature through /manual, which also switches the
-        heater to manual. Hiding the control in other modes stops Home
-        Assistant from quietly taking the heater off its schedule.
+        Home Assistant 2026.2+ only passes water_heater.set_temperature to
+        entities that advertise TARGET_TEMPERATURE, so it is advertised even
+        outside manual: set_temperature with operation_mode "manual" must
+        reach the heater while it is off or in auto. The temperature itself
+        is still only set in manual (async_set_temperature refuses
+        otherwise), so the heater never leaves its schedule unasked.
         """
-        features = WaterHeaterEntityFeature.OPERATION_MODE
-        if self.current_operation == "manual":
-            features |= WaterHeaterEntityFeature.TARGET_TEMPERATURE
-        return features
+        return WaterHeaterEntityFeature.OPERATION_MODE | WaterHeaterEntityFeature.TARGET_TEMPERATURE
 
     @property
     def current_operation(self) -> str | None:
@@ -187,12 +188,26 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         self.async_write_ha_state()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        """Set the manual setpoint, switching to manual in the same request.
+
+        With operation_mode "manual" (or already in manual) this is one POST
+        /manual carrying the new setpoint, which also turns the heater on in
+        manual: no request with the old setpoint first. Without a mode and
+        outside manual it is refused, so the heater never leaves its
+        schedule unasked; other modes have no settable temperature.
+        """
         temp = round(float(kwargs[ATTR_TEMPERATURE]))
-        if self.current_operation != "manual":
-            # Automations and scripts can still call the service directly.
+        mode = kwargs.get(ATTR_OPERATION_MODE)
+        if mode is not None and mode != "manual":
+            raise ServiceValidationError(
+                f"The temperature can only be set in manual mode, not {mode!r}. "
+                "Use operation_mode: manual, or set_operation_mode for other modes."
+            )
+        if mode is None and self.current_operation != "manual":
             raise ServiceValidationError(
                 "The temperature can only be set in manual mode: setting it "
-                "switches the heater to manual. Switch to manual first."
+                "switches the heater to manual. Switch to manual first, or "
+                "add operation_mode: manual to do both in one step."
             )
         if not self.min_temp <= temp <= self.max_temp:
             raise ServiceValidationError(
