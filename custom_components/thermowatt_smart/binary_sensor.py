@@ -1,4 +1,4 @@
-"""Binary sensors for Thermowatt Smart: heating, fault, high ambient pause, anti-legionella, boost."""
+"""Binary sensors for Thermowatt Smart: heating, fault, high ambient pause, anti-legionella, boost, online."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -73,7 +73,31 @@ async def async_setup_entry(
     for serial in coordinator.devices:
         sensors.extend(ThermowattFlagSensor(coordinator, serial, desc) for desc in FLAG_SENSORS)
         sensors.append(ThermowattFaultBinarySensor(coordinator, serial))
+        sensors.append(ThermowattOnlineBinarySensor(coordinator, serial))
     async_add_entities(sensors)
+
+
+class ThermowattOnlineBinarySensor(ThermowattEntity, BinarySensorEntity):
+    """Off while the cloud reports the heater as not connected (Wi-Fi down).
+
+    Available whenever polling works, offline or not; unavailable while the
+    cloud itself can't be read (then the heater's state is unknown).
+    """
+
+    _attr_translation_key = "online"
+    _attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator: ThermowattCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "online")
+
+    @property
+    def available(self) -> bool:
+        return self.coordinator.last_update_success
+
+    @property
+    def is_on(self) -> bool:
+        return not self.offline
 
 
 class ThermowattFlagSensor(ThermowattEntity, BinarySensorEntity):

@@ -71,8 +71,8 @@ to enter a new password or app version for the same account.
 ### Options
 
 Under **Configure**:
-- **Heating element power (kW)** - 0.5-10, default 3; used for the estimated energy sensor.
-- **Poll interval (seconds)** - 240-3600, default 300. See [Polling and rate limits](#polling-and-rate-limits).
+- **Heating element power (kW)** - 0.5-10, default 3; used for the estimated power and energy sensors.
+- **Poll interval (seconds)** - 240-3600, default 600. See [Polling and rate limits](#polling-and-rate-limits).
 
 ## What you get
 
@@ -126,6 +126,9 @@ One device per heater on your account, with:
 
 **Sensors**
 - **Temperature** - current water temperature.
+- **Power** - estimated power in W: the element power (set under Configure)
+  while the heater reports heating, 0 W otherwise. No meter is involved; it
+  changes at polls, so it can lag the element by up to one poll interval.
 - **Energy** - estimated kWh, from heating time x element power (set under
   Configure). Only time between successful polls counts, so after an outage it
   can under-count but never over-count. Works with the Energy dashboard.
@@ -134,8 +137,8 @@ One device per heater on your account, with:
 - **API requests (24 h)** (diagnostic) - requests this integration sent to the
   Thermowatt cloud in the last 24 hours, split into status polls, token
   renewals, logins, commands and device-list fetches. Counted locally, so it
-  costs nothing; it starts again when Home Assistant restarts
-  (`counting_since`, `full_day` attributes).
+  costs nothing, and kept across restarts (`counting_since`, `full_day`
+  attributes). It stays available while polls fail.
 - **Time remaining** in minutes (diagnostic) - appears to be the heater's
   estimate of the time left to reach the target while heating; 0 when idle.
 
@@ -149,6 +152,10 @@ One device per heater on your account, with:
   sanitation cycle (inferred from another project's observations).
 - **High ambient pause** (diagnostic) - heating is paused because it's too hot
   around the heater. It resumes by itself, so it isn't counted as a fault.
+- **Online** (diagnostic) - off while the Thermowatt cloud reports the heater
+  as not connected ("Water heater not found", usually its Wi-Fi is down).
+  Meanwhile the heater's other entities are unavailable, the energy sensor
+  counts nothing, and polling carries on at the normal interval.
 
 The device page shows the heater and Wi-Fi module firmware versions and offers
 **Download diagnostics** for bug reports (email, tokens, serial numbers and
@@ -159,14 +166,16 @@ entities don't add requests.
 
 ## Polling and rate limits
 
-Thermowatt's cloud has an undocumented **daily request quota** per account,
-shared with the app. Other projects saw a "Daily request limit exceeded"
+Thermowatt's cloud has an undocumented **daily request quota**, shared with
+the app. Other projects saw a "Daily request limit exceeded"
 rejection after about **470 requests in a day**, and repeated rejections when
 polling every 60 s (~1,500 requests a day). This integration:
 
-- Polls `/status` once per heater every **5 minutes** by default: about 340
+- Polls `/status` once per heater every **10 minutes** by default: about 220
   requests a day including token renewals, leaving room for the app.
-  Configurable from 240 to 3600 s; 300 s or more is recommended.
+  Configurable from 240 to 3600 s; 600 s or more is recommended. If you
+  never changed the interval, updating moves you from 5 to 10 minutes; a
+  saved interval is kept.
 - Renews the session token shortly **before** it expires (it lasts about 30
   minutes) instead of waiting for a request to be rejected.
 - Recognises quota exhaustion however the cloud reports it: HTTP 429, or the

@@ -1,4 +1,4 @@
-"""Sensor platform for Thermowatt Smart: temperatures, estimated energy, Wi-Fi signal."""
+"""Sensor platform for Thermowatt Smart: temperatures, estimated power and energy, Wi-Fi signal."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -18,6 +18,7 @@ from homeassistant.const import (
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
     UnitOfEnergy,
+    UnitOfPower,
     UnitOfTemperature,
     UnitOfTime,
 )
@@ -90,6 +91,7 @@ async def async_setup_entry(
     for serial in coordinator.devices:
         new.extend(ThermowattStatusSensor(coordinator, serial, desc) for desc in STATUS_SENSORS)
         new.append(ThermowattEnergySensor(coordinator, serial, kw))
+        new.append(ThermowattPowerSensor(coordinator, serial, kw))
     if coordinator.devices:
         # The request count belongs to the account, not a heater; it goes
         # on the first heater's device.
@@ -116,12 +118,41 @@ class ThermowattStatusSensor(ThermowattEntity, SensorEntity):
         return desc.convert(self.status.get(desc.field))
 
 
+class ThermowattPowerSensor(ThermowattEntity, SensorEntity):
+    """Estimated power: the element's rated power while it heats, else 0 W.
+
+    No meter is involved: it follows the heating bit of the last reading
+    (Configure sets the element power), for the energy dashboard's power
+    graphs. Unknown when the reading has no heating flag.
+    """
+
+    _attr_translation_key = "power"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+
+    def __init__(self, coordinator: ThermowattCoordinator, serial: str, element_kw: float) -> None:
+        super().__init__(coordinator, serial, "power")
+        self._watts = round(element_kw * 1000)
+
+    @property
+    def native_value(self) -> int | None:
+        flags = as_int(self.status.get("WaterHeaterSts"))
+        if flags is None:
+            return None
+        return self._watts if flags & HEATING_BIT else 0
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"element_kw": self._watts / 1000}
+
+
 class ThermowattApiRequestsSensor(ThermowattEntity, SensorEntity):
     """Requests this integration sent to the Thermowatt cloud in the last 24 h.
 
     The account's daily quota (about 500, shared with the app) is the reason
     this exists: compare it with the app's daily-limit warnings. Counted
-    locally, so it costs no requests; restarts with Home Assistant.
+    locally, so it costs no requests; the log is kept across restarts.
     """
 
     _attr_translation_key = "api_requests"
@@ -149,7 +180,8 @@ class ThermowattApiRequestsSensor(ThermowattEntity, SensorEntity):
         since = dt_util.utc_from_timestamp(client.counting_since)
         attrs: dict[str, Any] = {kind: counts[kind] for kind in REQUEST_KINDS}
         attrs["counting_since"] = since.isoformat()
-        # False until Home Assistant has been running for a whole day.
+        # False until requests have been counted for a whole day (the log
+        # is kept across restarts, so a restart doesn't reset it).
         attrs["full_day"] = dt_util.utcnow() - since >= timedelta(days=1)
         return attrs
 
@@ -197,7 +229,12 @@ class ThermowattEnergySensor(ThermowattEntity, RestoreSensor):
         # poll intervals: after an hour-long quota backoff, one "heating"
         # reading must not become an hour of heating.
         if self.coordinator.last_update_success:
-            self._count_since_last_poll(dt_util.utcnow())
+            if self.offline:
+                # The reading is the stale one from before it went offline:
+                # count nothing, and don't let the gap count later either.
+                self._counted_until = dt_util.utcnow()
+            else:
+                self._count_since_last_poll(dt_util.utcnow())
         super()._handle_coordinator_update()
 
     def _count_since_last_poll(self, now: datetime) -> None:

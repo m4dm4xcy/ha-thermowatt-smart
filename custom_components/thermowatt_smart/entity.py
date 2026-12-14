@@ -83,3 +83,13 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
     @property
     def status(self) -> dict[str, Any]:
         return (self.coordinator.data or {}).get(self._serial, {})
+
+    @property
+    def offline(self) -> bool:
+        """The cloud reports this heater as not connected (Wi-Fi down)."""
+        return self._serial in self.coordinator.offline
+
+    @property
+    def available(self) -> bool:
+        # An offline heater's last reading is stale; don't show it as current.
+        return super().available and not self.offline

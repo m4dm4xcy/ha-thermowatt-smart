@@ -9,10 +9,17 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from .api import ThermowattApiError, ThermowattAuthError, ThermowattClient, ThermowattRateLimitError
+from .api import (
+    ThermowattApiError,
+    ThermowattAuthError,
+    ThermowattClient,
+    ThermowattDeviceOfflineError,
+    ThermowattRateLimitError,
+)
 from .const import (
     COMMAND_HOLD_SECONDS,
     CONF_ACCESS_TOKEN,
@@ -26,6 +33,8 @@ from .const import (
     MAX_BACKOFF_INTERVAL,
     MIN_POLL_INTERVAL,
     QUOTA_BACKOFF_INTERVAL,
+    REQUEST_LOG_SAVE_DELAY,
+    REQUEST_LOG_VERSION,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,6 +68,30 @@ def stored_tokens(entry: ConfigEntry) -> tuple[str | None, str | None]:
     return entry.data.get(CONF_ACCESS_TOKEN), entry.data.get(CONF_REFRESH_TOKEN)
 
 
+def request_log_store(hass: HomeAssistant, entry_id: str) -> Store:
+    """Where this entry's request log (API requests sensor) is kept across restarts."""
+    return Store(hass, REQUEST_LOG_VERSION, f"{DOMAIN}.requests.{entry_id}")
+
+
+@callback
+def async_save_request_log(store: Store, client: ThermowattClient) -> None:
+    """Write the request log a little later (also done at shutdown)."""
+    store.async_delay_save(client.export_request_log, REQUEST_LOG_SAVE_DELAY)
+
+
+async def async_flush_request_log(store: Store, client: ThermowattClient) -> None:
+    """Write the request log now (replacing a pending delayed write).
+
+    Used on unload and when setup fails: the next setup starts by reading
+    the file, so a write still waiting for its delay would be missed (and
+    would later overwrite the newer log). A write error is logged, not raised.
+    """
+    try:
+        await store.async_save(client.export_request_log())
+    except Exception:  # noqa: BLE001 - losing the count must not break unload or setup
+        _LOGGER.warning("Couldn't save the Thermowatt request log", exc_info=True)
+
+
 class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
     """Polls /status for every device on the account, with backoff on errors."""
 
@@ -68,6 +101,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         entry: ConfigEntry,
         client: ThermowattClient,
         devices: list[dict],
+        request_store: Store,
     ) -> None:
         configured = entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
         if configured < MIN_POLL_INTERVAL:
@@ -99,6 +133,14 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # Per heater: the /status fields of accepted commands that the cloud
         # hasn't reported yet, and until when to keep showing them.
         self._commanded: dict[str, tuple[dict[str, str], datetime]] = {}
+        # Heaters the cloud reports as not connected (Wi-Fi down). Their
+        # entities are unavailable (except Online) until a reading arrives.
+        self.offline: set[str] = set()
+        self.request_store = request_store
+
+    @callback
+    def async_save_request_log(self) -> None:
+        async_save_request_log(self.request_store, self.client)
 
     @callback
     def async_hold_commanded(self, serial: str, changes: dict[str, str], replace: bool = False) -> None:
@@ -175,15 +217,34 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self._async_rate_limit_issue(err)
         self.async_set_update_error(UpdateFailed(f"{err}; first poll in {self.update_interval}"))
 
-    def _read_every_heater(self) -> dict[str, dict]:
+    def _read_every_heater(self) -> tuple[dict[str, dict], set[str]]:
         """One /status per heater: the only request a poll makes.
 
-        The heater list itself (/user-info) is read once, at setup.
+        The heater list itself (/user-info) is read once, at setup. A heater
+        the cloud reports as offline keeps its last reading (its entities
+        show unavailable) and doesn't fail the poll: the cloud answered, so
+        there's nothing to back off from.
         """
         readings: dict[str, dict] = {}
+        offline: set[str] = set()
         for serial in self.devices:
-            readings[serial] = self.client.get_status(serial)
-        return readings
+            try:
+                readings[serial] = self.client.get_status(serial)
+            except ThermowattDeviceOfflineError:
+                offline.add(serial)
+                readings[serial] = dict((self.data or {}).get(serial, {}))
+        return readings, offline
+
+    @callback
+    def _async_note_offline(self, offline: set[str]) -> None:
+        for serial in offline - self.offline:
+            _LOGGER.warning(
+                "Thermowatt heater %s is offline (the cloud can't reach it; check its Wi-Fi)",
+                self.devices.get(serial, serial),
+            )
+        for serial in self.offline - offline:
+            _LOGGER.info("Thermowatt heater %s is back online", self.devices.get(serial, serial))
+        self.offline = offline
 
     def _back_off(self, retry_after: float | None, quota: bool = False) -> None:
         if quota:
@@ -202,7 +263,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
 
     async def _async_update_data(self) -> dict[str, dict]:
         try:
-            data = await self.hass.async_add_executor_job(self._read_every_heater)
+            data, offline = await self.hass.async_add_executor_job(self._read_every_heater)
         except ThermowattAuthError as err:
             # Stops polling and asks the user to re-authenticate. We never
             # retry a password login automatically.
@@ -227,7 +288,9 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             if all(self.client.tokens):
                 self.persisted_tokens = tuple(self.client.tokens)
             async_save_tokens(self.hass, self.config_entry, self.client)
+            self.async_save_request_log()
 
+        self._async_note_offline(offline)
         if self.rate_limited:
             self._async_rate_limit_issue(None)
         self.rate_limited = False
@@ -274,6 +337,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         data[CONF_EMAIL], data.get(CONF_PASSWORD), data[CONF_DEVICE_UUID], data[CONF_APP_VERSION],
         access_token=data.get(CONF_ACCESS_TOKEN), refresh_token=data.get(CONF_REFRESH_TOKEN),
     )
+    # Before any request, so a restart doesn't reset the 24 h count.
+    store = request_log_store(hass, entry.entry_id)
+    try:
+        client.load_request_log(await store.async_load())
+    except Exception:  # noqa: BLE001 - a damaged log must not stop setup
+        _LOGGER.warning("Couldn't read the saved Thermowatt request log; counting from now")
+    try:
+        return await _async_start(hass, entry, client, store)
+    except Exception:
+        # A failed setup is retried (or reauthenticated) with a new client
+        # that reads the log first: write this attempt's requests now.
+        await async_flush_request_log(store, client)
+        raise
+
+
+async def _async_start(
+    hass: HomeAssistant, entry: ConfigEntry, client: ThermowattClient, store: Store
+) -> bool:
+    """async_setup_entry after the client and its request log are ready."""
 
     def _connect() -> list[dict]:
         # Reuse the stored session when possible; a restart should not cost a
@@ -316,6 +398,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         raise ConfigEntryNotReady(str(err)) from err
     finally:
         async_save_tokens(hass, entry, client)
+        async_save_request_log(store, client)
 
     if CONF_PASSWORD in entry.data and client.has_tokens:
         # Older versions stored the password in plain text in
@@ -337,7 +420,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if entry.data.get(CONF_DEVICES) != heaters:
             hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_DEVICES: heaters})
 
-    coordinator = ThermowattCoordinator(hass, entry, client, devices)
+    coordinator = ThermowattCoordinator(hass, entry, client, devices, store)
     if rate_limited is None:
         try:
             await coordinator.async_config_entry_first_refresh()
@@ -384,10 +467,17 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Stop polling, drop the Repairs notice and close the HTTP session."""
+    """Stop polling, drop the Repairs notice, save the request log, close the HTTP session."""
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
     coordinator: ThermowattCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
     coordinator.async_clear_issue()
+    # Now rather than after the save delay: a reload starts by reading it.
+    await async_flush_request_log(coordinator.request_store, coordinator.client)
     await hass.async_add_executor_job(coordinator.client.session.close)
     return True
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Delete the entry's saved request log with it."""
+    await request_log_store(hass, entry.entry_id).async_remove()

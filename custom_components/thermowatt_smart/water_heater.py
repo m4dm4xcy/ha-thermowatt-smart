@@ -182,6 +182,8 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
             await self.hass.async_add_executor_job(func, *args)
         except ThermowattApiError as err:
             raise HomeAssistantError(f"Thermowatt command failed: {err}") from err
+        finally:
+            self.coordinator.async_save_request_log()
         # No status poll here: right after a command the cloud still reports
         # the old state, so a poll would cost a request and show stale values.
         # A scheduled poll landing in that gap is handled by the coordinator's

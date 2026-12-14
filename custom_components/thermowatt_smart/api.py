@@ -13,6 +13,11 @@ Rate-limit safety rules this client follows:
   off. The API reports it either as HTTP 429 or, more often, as HTTP 200 with
   {"success": false, "error": "Daily request limit exceeded"}, so every 200
   body is checked too. Any other `success: false` body is a failure.
+- A heater that has lost its Wi-Fi makes /status answer 200 with
+  {"success": false, "error": "Water heater not found, check the Wi-Fi
+  connection"}. The cloud is fine, so it raises
+  ThermowattDeviceOfflineError: the caller marks that heater offline instead
+  of backing off.
 - The access token lasts about 30 minutes. When it is a JWT with an `exp`
   claim, it is refreshed shortly before it expires instead of after a 401:
   two requests (refresh + poll) instead of three (failed poll + refresh +
@@ -90,6 +95,10 @@ class ThermowattAuthError(ThermowattApiError):
     """Credentials/tokens rejected. Polling must stop until the user re-authenticates."""
 
 
+class ThermowattDeviceOfflineError(ThermowattApiError):
+    """The cloud answered, but this heater isn't connected to it (Wi-Fi down)."""
+
+
 class ThermowattRateLimitError(ThermowattApiError):
     """HTTP 429, or a 200 body saying the daily request limit is exceeded."""
 
@@ -118,6 +127,10 @@ def _body_error(resp: requests.Response) -> str | None:
 
 def _is_quota_error(error: str) -> bool:
     return "limit exceeded" in error.lower()
+
+
+def _is_offline_error(error: str) -> bool:
+    return "water heater not found" in error.lower()
 
 
 def _retry_after(resp: requests.Response) -> float | None:
@@ -162,7 +175,8 @@ class ThermowattClient:
         self._last_early_refresh: float = 0.0
         # (time, kind) of every request attempted in the last 24 h. Counted
         # before sending, so attempts that failed in transit are included.
-        # In memory only: it restarts with Home Assistant (see counting_since).
+        # Kept across restarts by the integration (export_request_log /
+        # load_request_log); counting_since is when counting began.
         self._sent: deque[tuple[float, str]] = deque()
         self._sent_lock = threading.Lock()  # read from the event loop, written from workers
         self.counting_since: float = time.time()
@@ -205,6 +219,43 @@ class ThermowattClient:
             counts[kind] = counts.get(kind, 0) + 1
         counts["total"] = sum(counts.values())
         return counts
+
+    def export_request_log(self) -> dict[str, Any]:
+        """The last 24 h of requests, for saving across restarts."""
+        with self._sent_lock:
+            self._prune_sent(time.time())
+            sent = [[at, kind] for at, kind in self._sent]
+        return {"counting_since": self.counting_since, "sent": sent}
+
+    def load_request_log(self, saved: Any) -> None:
+        """Add a saved log (from export_request_log) to this client's.
+
+        Malformed entries, unknown kinds and times in the future (a clock
+        change) are skipped. Call before the first request.
+        """
+        if not isinstance(saved, dict):
+            return
+        now = time.time()
+        entries: list[tuple[float, str]] = []
+        sent = saved.get("sent")
+        for item in sent if isinstance(sent, list) else []:
+            if not (isinstance(item, (list, tuple)) and len(item) == 2):
+                continue
+            at, kind = item
+            if (
+                isinstance(at, (int, float)) and not isinstance(at, bool) and math.isfinite(at)
+                and now - _DAY < at <= now and kind in REQUEST_KINDS
+            ):
+                entries.append((float(at), kind))
+        since = saved.get("counting_since")
+        with self._sent_lock:
+            merged = sorted([*entries, *self._sent])
+            self._sent = deque(merged)
+            if (
+                isinstance(since, (int, float)) and not isinstance(since, bool)
+                and math.isfinite(since) and since <= now
+            ):
+                self.counting_since = min(self.counting_since, float(since))
 
     def _send(self, method: str, url: str, headers: dict[str, str], **kwargs) -> requests.Response:
         now = time.time()
@@ -354,6 +405,8 @@ class ThermowattClient:
         if error := _body_error(resp):
             if _is_quota_error(error):
                 raise ThermowattRateLimitError(f"{method} {endpoint} refused: {error}", daily=True)
+            if _is_offline_error(error):
+                raise ThermowattDeviceOfflineError(f"{method} {endpoint}: {error}")
             raise ThermowattApiError(f"{method} {endpoint} refused: {error}")
         return resp
 

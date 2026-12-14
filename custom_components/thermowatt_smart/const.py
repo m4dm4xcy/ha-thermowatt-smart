@@ -16,11 +16,13 @@ DEFAULT_APP_VERSION: Final = "3.16"  # MyThermowatt version as of 2026-11
 # The vendor's daily request quota is undocumented. Other projects measured a
 # "Daily request limit exceeded" rejection after ~469 requests in a UTC day,
 # and two rejections in three days at 60 s polling (~1,500/day). The app
-# probably shares the same quota. 300 s is ~290 polls/day plus token
-# refreshes; the 240 s minimum keeps even worst-case volume under ~460/day.
-# Configurable in the options flow; saved values below the minimum are raised.
+# shares the same quota. Reading status more often than every 10 minutes
+# isn't needed, so the default is 600 s (~144 polls/day plus token
+# refreshes; owner's choice 2026-12-15). The 240 s minimum stays for those
+# who choose it: even then worst-case volume stays under ~460/day. Saved
+# values below the minimum are raised.
 CONF_POLL_INTERVAL = "poll_interval"
-DEFAULT_POLL_INTERVAL = 300  # seconds
+DEFAULT_POLL_INTERVAL = 600  # seconds
 MIN_POLL_INTERVAL = 240
 MAX_POLL_INTERVAL = 3600
 # Backoff ceilings: transient errors / HTTP 429, and an exhausted daily quota
@@ -59,6 +61,12 @@ OPERATION_MODES = ["off", *CMD_FAMILIES.values()]
 # Used only when /status lacks the heater's own T_set_min / T_set_max
 # (20 / 70 on a Thermann Smart Electric).
 MIN_TEMP, MAX_TEMP = 20, 70
+
+# The request log behind the "API requests (24 h)" sensor is kept across
+# restarts in Home Assistant's storage, one file per entry. It is written this
+# many seconds after the last change (and at shutdown and unload).
+REQUEST_LOG_VERSION: Final = 1
+REQUEST_LOG_SAVE_DELAY: Final = 60
 
 # Heating element power for the estimated energy sensor (options flow).
 # The default is the owner's choice (2026-12-12); the range keeps the
