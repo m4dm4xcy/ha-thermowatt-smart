@@ -17,7 +17,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ThermowattCoordinator
 from .api import ThermowattApiError
-from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN, MAX_TEMP, MIN_TEMP, OPERATION_MODES
+from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN, MAX_TEMP, MIN_TEMP, OPERATION_MODES, REMOTE_CONTROL_BIT
 from .entity import ThermowattEntity, as_float, as_int, decode_mode
 
 # Mode -> Cmd value with the on bit set (the inverse of decode_mode).
@@ -25,19 +25,16 @@ MODE_CMD = {mode: family | CMD_ON_BIT for family, mode in CMD_FAMILIES.items()}
 
 
 # Extra /status fields shown as attributes. Meanings confirmed against the
-# app where noted; the others are best guesses from observed values.
+# app where noted; the others are best guesses from observed values. T_dsrd
+# is the target temperature itself and TimeRemaining has its own sensor, so
+# neither is repeated here.
 EXTRA_ATTRIBUTES = {
-    # What the heater is aiming for right now (confirmed): the setpoint in
-    # manual; in auto, the schedule temperature inside scheduled hours and
-    # "T comfort auto" (e.g. 20) outside them.
-    "desired_temperature": "T_dsrd",
     # The temperature manual mode uses (confirmed: changes with /manual).
     "manual_setpoint": "T_SetPoint",
     # The schedule's temperature for its scheduled hours in auto (its
     # highest value; confirmed against /auto/raw-temperatures).
     "scheduled_temperature": "Tmsch",
     "boost_temperature": "TBoost",
-    "time_remaining": "TimeRemaining",
     "frost_protection_temperature": "T_set_off",
     "demand_response_status": "Drm_status",
 }
@@ -172,6 +169,17 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         super()._handle_coordinator_update()
 
     async def _async_send(self, func, *args) -> None:
+        flags = as_int(self.status.get("WaterHeaterSts"))
+        if flags is not None and not flags & REMOTE_CONTROL_BIT:
+            # The knob isn't in its Wi-Fi position: the heater ignores remote
+            # commands (the app refuses them too). Nothing is sent. Without
+            # the field the command goes ahead, as before.
+            raise HomeAssistantError(
+                "This heater is in read-only mode: the knob on its thermostat "
+                "isn't in the Wi-Fi (OPK) position, so it can't be controlled "
+                "remotely. Turn the knob to Wi-Fi and try again after the next "
+                "status update."
+            )
         if self.coordinator.rate_limited:
             # Don't spend more of an exhausted quota; nothing is queued.
             raise HomeAssistantError(

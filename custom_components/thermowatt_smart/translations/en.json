@@ -102,6 +102,9 @@
       },
       "api_requests": {
         "name": "API requests (24 h)"
+      },
+      "errors": {
+        "name": "Errors"
       }
     },
     "binary_sensor": {
@@ -122,6 +125,9 @@
       },
       "online": {
         "name": "Online"
+      },
+      "remote_control": {
+        "name": "Remote control"
       }
     }
   },

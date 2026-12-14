@@ -58,6 +58,11 @@ CMD_FAMILIES = {
 # Off, then the families in Cmd bit order: the order shown in the UI.
 OPERATION_MODES = ["off", *CMD_FAMILIES.values()]
 
+# WaterHeaterSts bit 0x20: the thermostat's knob is in its Wi-Fi ("OPK")
+# position, so the heater accepts remote commands. Without it the app goes
+# read-only, and so does the integration.
+REMOTE_CONTROL_BIT = 0x20
+
 # Used only when /status lacks the heater's own T_set_min / T_set_max
 # (20 / 70 on a Thermann Smart Electric).
 MIN_TEMP, MAX_TEMP = 20, 70

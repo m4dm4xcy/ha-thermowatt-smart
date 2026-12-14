@@ -1,4 +1,4 @@
-"""Binary sensors for Thermowatt Smart: heating, fault, high ambient pause, anti-legionella, boost, online."""
+"""Binary sensors for Thermowatt Smart: heating, fault, high ambient pause, anti-legionella, boost, remote control, online."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -15,18 +15,14 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ThermowattCoordinator
-from .const import DOMAIN
+from .const import DOMAIN, REMOTE_CONTROL_BIT
 from .entity import ThermowattEntity, as_int
+from .errors import HIGH_AMBIENT_PAUSE_BIT
 
-# NonVolatileErrors bit 0x02 coincided with the app's "heating paused, high
-# ambient temperature" notice (observed by another project on firmware
-# 07.00.09.06). The heater resumes by itself, so it isn't treated as a fault.
-HIGH_AMBIENT_PAUSE_BIT = 0x02
-# WaterHeaterSts bit 0x08 was inferred by another project (firmware
-# 07.00.09.06) to be set during an anti-legionella (sanitation) cycle.
+# WaterHeaterSts bit 0x08: an antibacterial (anti-legionella) cycle is
+# running, the bit the app checks for its antibacterial notice.
 ANTI_LEGIONELLA_BIT = 0x08
-# WaterHeaterSts bit 0x10 is what the app itself checks to show boost as
-# running (decoded from MyThermowatt 3.16's code).
+# WaterHeaterSts bit 0x10: boost is running (what the app checks).
 BOOST_BIT = 0x10
 
 
@@ -61,6 +57,12 @@ FLAG_SENSORS: tuple[FlagDescription, ...] = (
     FlagDescription(
         key="boost", field="WaterHeaterSts", bit=BOOST_BIT,
         device_class=BinarySensorDeviceClass.RUNNING,
+    ),
+    # The thermostat's knob is in its Wi-Fi ("OPK") position. Off means the
+    # heater only follows its knob: commands from here are refused.
+    FlagDescription(
+        key="remote_control", field="WaterHeaterSts", bit=REMOTE_CONTROL_BIT,
+        entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
 

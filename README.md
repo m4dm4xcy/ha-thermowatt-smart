@@ -111,6 +111,9 @@ One device per heater on your account, with:
   ```
   Calling `set_operation_mode: manual` and then `set_temperature` also works,
   but costs two requests and runs at the old setpoint in between.
+- Commands are refused while the heater is in **read-only mode**: the knob
+  on its thermostat has to be in the Wi-Fi (OPK) position for remote control,
+  as in the app. The **Remote control** sensor shows which position it is in.
 - Switching to manual uses the manual setpoint the heater reports. If it
   hasn't reported one yet, the switch is refused rather than sending a guessed
   temperature; try again after the next update or switch in the app.
@@ -120,12 +123,18 @@ One device per heater on your account, with:
   what the heater actually reports, so a change the heater didn't apply is
   corrected. In eco, auto and holiday the target temperature updates at the
   next poll, because it comes from the heater.
-- Attributes: `desired_temperature` (current target), `manual_setpoint`,
-  `scheduled_temperature` (auto, during scheduled hours), `boost_temperature`,
-  `time_remaining`, `frost_protection_temperature`, `demand_response_status`.
+- Attributes: `manual_setpoint`, `scheduled_temperature` (auto, during
+  scheduled hours), `boost_temperature`, `frost_protection_temperature`,
+  `demand_response_status`.
 
 **Sensors**
 - **Temperature** - current water temperature.
+- **Errors** - the heater's active error codes, such as `E2` or `A2, E4`, or
+  `OK` when there are none. The `errors` attribute describes each one, for
+  example "E2: Upper temperature probe short-circuited". E codes clear by
+  themselves once the cause goes away (E4 is a warning: heating continues);
+  A codes stay until a technician resets the thermostat, shown by the
+  `needs_reset` attribute.
 - **Power** - estimated power in W: the element power (set under Configure)
   while the heater reports heating, 0 W otherwise. No meter is involved; it
   changes at polls, so it can lag the element by up to one poll interval.
@@ -146,10 +155,13 @@ One device per heater on your account, with:
 - **Heating** - the element is on right now; raw device flags in the
   `status_flags` attribute.
 - **Boost** - boost is running.
-- **Fault** (diagnostic) - on when the heater reports an error code; the codes
-  are in the attributes.
+- **Fault** (diagnostic) - on when the heater reports an error code (see
+  **Errors** for which); the raw codes are in the attributes.
 - **Anti-legionella cycle** (diagnostic) - on while the heater runs its
-  sanitation cycle (inferred from another project's observations).
+  antibacterial cycle, heating to about 70 °C whatever the mode (even off).
+- **Remote control** (diagnostic) - on while the knob on the thermostat is in
+  the Wi-Fi (OPK) position. Off means read-only: the heater follows its knob
+  and commands from Home Assistant are refused.
 - **High ambient pause** (diagnostic) - heating is paused because it's too hot
   around the heater. It resumes by itself, so it isn't counted as a fault.
 - **Online** (diagnostic) - off while the Thermowatt cloud reports the heater

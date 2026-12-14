@@ -1,4 +1,4 @@
-"""Sensor platform for Thermowatt Smart: temperatures, estimated power and energy, Wi-Fi signal."""
+"""Sensor platform for Thermowatt Smart: temperatures, error codes, estimated power and energy, Wi-Fi signal."""
 from __future__ import annotations
 
 from collections.abc import Callable
@@ -30,6 +30,7 @@ from . import ThermowattCoordinator
 from .api import REQUEST_KINDS
 from .const import CONF_ELEMENT_KW, DOMAIN
 from .entity import ThermowattEntity, as_float, as_int, valid_element_kw
+from .errors import active_errors
 
 # WaterHeaterSts bit 0: the element is heating.
 HEATING_BIT = 0x01
@@ -92,6 +93,7 @@ async def async_setup_entry(
         new.extend(ThermowattStatusSensor(coordinator, serial, desc) for desc in STATUS_SENSORS)
         new.append(ThermowattEnergySensor(coordinator, serial, kw))
         new.append(ThermowattPowerSensor(coordinator, serial, kw))
+        new.append(ThermowattErrorSensor(coordinator, serial))
     if coordinator.devices:
         # The request count belongs to the account, not a heater; it goes
         # on the first heater's device.
@@ -116,6 +118,38 @@ class ThermowattStatusSensor(ThermowattEntity, SensorEntity):
     def native_value(self) -> float | int | None:
         desc = self.entity_description
         return desc.convert(self.status.get(desc.field))
+
+
+class ThermowattErrorSensor(ThermowattEntity, SensorEntity):
+    """The heater's active error codes ("E2, E4"), or "OK" when there are none.
+
+    The `errors` attribute describes each one; `needs_reset` is true when one
+    of them only clears after a technician resets the thermostat. The
+    high-ambient pause isn't an error (it has its own sensor). Unknown when
+    the reading has no error fields.
+    """
+
+    _attr_translation_key = "errors"
+    _attr_icon = "mdi:alert-circle-outline"
+
+    def __init__(self, coordinator: ThermowattCoordinator, serial: str) -> None:
+        super().__init__(coordinator, serial, "errors")
+
+    @property
+    def native_value(self) -> str | None:
+        found = active_errors(self.status)
+        if found is None:
+            return None
+        # One code per kind ("E2" twice for two probes reads oddly).
+        return ", ".join(dict.fromkeys(error.code for error in found)) or "OK"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        found = active_errors(self.status) or []
+        return {
+            "errors": [f"{error.code}: {error.description}" for error in found],
+            "needs_reset": any(error.needs_reset for error in found),
+        }
 
 
 class ThermowattPowerSensor(ThermowattEntity, SensorEntity):
