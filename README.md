@@ -93,6 +93,9 @@ One device per heater on your account, with:
   `water_heater.set_temperature` is refused unless it also asks for manual
   (`operation_mode: manual`); any other `operation_mode` is refused. The
   auto schedule and its temperatures are changed in the app.
+- The heater takes whole degrees, so the controls move in 1 °C steps. A
+  value with decimals from an automation is rounded, halves up (44.5 becomes
+  45).
 - To switch to manual at a new temperature (from off, auto or any other
   mode), use one `water_heater.set_temperature` call with
   `operation_mode: manual`. It is a single request that turns the heater on

@@ -1,6 +1,7 @@
 """Water heater platform for Thermowatt Smart."""
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from homeassistant.components.water_heater import (
@@ -75,6 +76,18 @@ class _LegacyTemperatureNames:
 
 _COMPAT_BASES: tuple[type, ...] = () if NATIVE_TEMPERATURES else (_LegacyTemperatureNames,)
 
+# The heater takes whole degrees. Without a step the frontend offers 0.5 °C
+# steps, so a press could ask for 44.5. Newer Home Assistant versions
+# report target_temperature_step themselves (2026.2 does, 2024.11 doesn't);
+# on older ones the entity adds the same attribute, which the frontend reads.
+TEMPERATURE_STEP = 1
+NATIVE_STEP = hasattr(WaterHeaterEntity, "target_temperature_step")
+
+
+def whole_degrees(value: Any) -> int:
+    """Round to whole degrees, halves up (44.5 -> 45; Python's round gives 44)."""
+    return math.floor(float(value) + 0.5)
+
 
 class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity):
     """The heater itself: water temperature, mode, and the manual setpoint."""
@@ -84,6 +97,7 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
     # own modes (off, eco); without this manual/auto/holiday show raw.
     _attr_translation_key = "heater"
     _attr_operation_list = OPERATION_MODES
+    _attr_target_temperature_step = TEMPERATURE_STEP
 
     def __init__(self, coordinator: ThermowattCoordinator, serial: str) -> None:
         super().__init__(coordinator, serial, key=None)
@@ -139,11 +153,14 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {
+        attributes = {
             name: as_float(self.status.get(field))
             for name, field in EXTRA_ATTRIBUTES.items()
             if self.status.get(field) is not None
         }
+        if not NATIVE_STEP:
+            attributes["target_temp_step"] = TEMPERATURE_STEP
+        return attributes
 
     @callback
     def _handle_coordinator_update(self) -> None:
@@ -196,7 +213,7 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         outside manual it is refused, so the heater never leaves its
         schedule unasked; other modes have no settable temperature.
         """
-        temp = round(float(kwargs[ATTR_TEMPERATURE]))
+        asked = float(kwargs[ATTR_TEMPERATURE])
         mode = kwargs.get(ATTR_OPERATION_MODE)
         if mode is not None and mode != "manual":
             raise ServiceValidationError(
@@ -209,11 +226,15 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
                 "switches the heater to manual. Switch to manual first, or "
                 "add operation_mode: manual to do both in one step."
             )
-        if not self.min_temp <= temp <= self.max_temp:
+        # The value asked for is checked, before rounding, so the error names
+        # it (70.5 with a 70 °C maximum, not 71). False for NaN too.
+        if not self.min_temp <= asked <= self.max_temp:
             raise ServiceValidationError(
-                f"{temp} °C is outside this heater's range "
+                f"{asked:g} °C is outside this heater's range "
                 f"({self.min_temp:g}-{self.max_temp:g} °C)"
             )
+        # The limits are whole degrees, so rounding stays inside them.
+        temp = whole_degrees(asked)
         await self._async_send(self.coordinator.client.set_temperature, self._serial, temp)
         self._manual_setpoint = temp
         self._async_show_commanded(
