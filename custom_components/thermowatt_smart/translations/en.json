@@ -105,6 +105,9 @@
       },
       "errors": {
         "name": "Errors"
+      },
+      "cloud_energy": {
+        "name": "Cloud energy"
       }
     },
     "binary_sensor": {
@@ -128,6 +131,42 @@
       },
       "remote_control": {
         "name": "Remote control"
+      }
+    },
+    "date": {
+      "holiday_end": {
+        "name": "Holiday until"
+      }
+    },
+    "text": {
+      "schedule_monday": {
+        "name": "Schedule Monday"
+      },
+      "schedule_tuesday": {
+        "name": "Schedule Tuesday"
+      },
+      "schedule_wednesday": {
+        "name": "Schedule Wednesday"
+      },
+      "schedule_thursday": {
+        "name": "Schedule Thursday"
+      },
+      "schedule_friday": {
+        "name": "Schedule Friday"
+      },
+      "schedule_saturday": {
+        "name": "Schedule Saturday"
+      },
+      "schedule_sunday": {
+        "name": "Schedule Sunday"
+      }
+    },
+    "number": {
+      "scheduled_temperature": {
+        "name": "Scheduled temperature"
+      },
+      "comfort_temperature": {
+        "name": "Comfort temperature"
       }
     }
   },

@@ -12,12 +12,11 @@ from homeassistant.components.water_heater import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import ThermowattCoordinator
-from .api import ThermowattApiError
-from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN, MAX_TEMP, MIN_TEMP, OPERATION_MODES, REMOTE_CONTROL_BIT
+from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN, MAX_TEMP, MIN_TEMP, OPERATION_MODES
 from .entity import ThermowattEntity, as_float, as_int, decode_mode
 
 # Heater types without boost: the app only offers boost for some types, and
@@ -179,52 +178,6 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         if setpoint is not None:
             self._manual_setpoint = setpoint
         super()._handle_coordinator_update()
-
-    async def _async_send(self, func, *args) -> None:
-        flags = as_int(self.status.get("WaterHeaterSts"))
-        if flags is not None and not flags & REMOTE_CONTROL_BIT:
-            # The knob isn't in its Wi-Fi position: the heater ignores remote
-            # commands (the app refuses them too). Nothing is sent. Without
-            # the field the command goes ahead, as before.
-            raise HomeAssistantError(
-                "This heater is in read-only mode: the knob on its thermostat "
-                "isn't in the Wi-Fi (OPK) position, so it can't be controlled "
-                "remotely. Turn the knob to Wi-Fi and try again after the next "
-                "status update."
-            )
-        if self.coordinator.rate_limited:
-            # Don't spend more of an exhausted quota; nothing is queued.
-            raise HomeAssistantError(
-                "Thermowatt is rate limiting this account; commands are paused "
-                "until a status poll succeeds again. Try later or use the app."
-            )
-        try:
-            await self.hass.async_add_executor_job(func, *args)
-        except ThermowattApiError as err:
-            raise HomeAssistantError(f"Thermowatt command failed: {err}") from err
-        finally:
-            self.coordinator.async_save_request_log()
-        # No status poll here: right after a command the cloud still reports
-        # the old state, so a poll would cost a request and show stale values.
-        # A scheduled poll landing in that gap is handled by the coordinator's
-        # hold (_async_show_commanded).
-
-    @callback
-    def _async_show_commanded(self, changes: dict[str, str], replace: bool = False) -> None:
-        """Show an accepted command now instead of after the next poll.
-
-        Patches this heater's last /status in place (values as strings, like
-        the API) and asks the coordinator to hold these values: a poll in
-        the next few seconds still gets the pre-command state from the
-        cloud and must not undo them. Once the hold expires, polls show what
-        the heater reports, so a command it didn't apply is corrected then.
-        """
-        status = self.status
-        if not status:
-            return
-        self.coordinator.async_hold_commanded(self._serial, changes, replace=replace)
-        status.update(changes)
-        self.async_write_ha_state()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
         """Set the manual setpoint, switching to manual in the same request.

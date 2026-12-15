@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
@@ -27,6 +28,8 @@ from .const import (
     CONF_APP_VERSION,
     CONF_DEVICE_UUID,
     CONF_DEVICES,
+    CONF_DEVICES_READ,
+    DEVICES_MAX_AGE,
     CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
     DEFAULT_POLL_INTERVAL,
@@ -40,7 +43,9 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 RATE_LIMIT_ISSUE = "rate_limited"
-PLATFORMS = [Platform.WATER_HEATER, Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS = [
+    Platform.WATER_HEATER, Platform.SENSOR, Platform.BINARY_SENSOR, Platform.DATE, Platform.NUMBER, Platform.TEXT,
+]
 
 
 @callback
@@ -57,8 +62,9 @@ def async_save_tokens(hass: HomeAssistant, entry: ConfigEntry, client: Thermowat
 
 
 # Entry data that changes without needing a reload: the session tokens
-# (compared separately), the saved heater list and the legacy password.
-_NO_RELOAD_KEYS = {CONF_ACCESS_TOKEN, CONF_REFRESH_TOKEN, CONF_DEVICES, CONF_PASSWORD}
+# (compared separately), the saved heater list (and when it was read) and
+# the legacy password.
+_NO_RELOAD_KEYS = {CONF_ACCESS_TOKEN, CONF_REFRESH_TOKEN, CONF_DEVICES, CONF_DEVICES_READ, CONF_PASSWORD}
 
 
 def entry_snapshot(entry: ConfigEntry) -> tuple[dict, dict]:
@@ -126,8 +132,6 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             hass, _LOGGER, config_entry=entry, name=DOMAIN, update_interval=self._base_interval
         )
         self.client: ThermowattClient = client
-        # Refresh the token early enough that one poll lands before expiry.
-        client.refresh_margin = self._base_interval.total_seconds() + 60
         # Dates sent to the cloud (holiday end) follow Home Assistant's time zone.
         client.local_date = lambda: dt_util.now().date()
         self.devices = {d["seriale"]: d.get("nome", "Boiler") for d in devices if d.get("seriale")}
@@ -153,10 +157,31 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # entities are unavailable (except Online) until a reading arrives.
         self.offline: set[str] = set()
         self.request_store = request_store
+        # Successful polls so far. Listeners also run when a command is shown
+        # before the next poll; this tells those apart from real readings.
+        self.polls = 0
+        # Read the heating records and the auto schedule (set at setup).
+        self.stats: Any = None
+        self.schedule: Any = None
 
     @callback
     def async_save_request_log(self) -> None:
         async_save_request_log(self.request_store, self.client)
+
+    @callback
+    def async_after_requests(self) -> None:
+        """After any requests (poll, command, records read): keep tokens and count.
+
+        A renewal may have rotated the tokens even if the request failed;
+        saving them now means a restart doesn't start from a used refresh
+        token. They are recorded first: Home Assistant runs the update
+        listener as soon as the entry is saved, and it must see this as our
+        own save (no reload).
+        """
+        if all(self.client.tokens):
+            self.persisted_tokens = tuple(self.client.tokens)
+        async_save_tokens(self.hass, self.config_entry, self.client)
+        self.async_save_request_log()
 
     @callback
     def async_hold_commanded(self, serial: str, changes: dict[str, str], replace: bool = False) -> None:
@@ -298,13 +323,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             self._back_off(None)
             raise UpdateFailed(f"{err}; backing off to {self.update_interval}") from err
         finally:
-            # A refresh may have rotated the tokens even if the poll failed.
-            # Record them first: Home Assistant runs the update listener as
-            # soon as the entry is saved, and it must see this as our save.
-            if all(self.client.tokens):
-                self.persisted_tokens = tuple(self.client.tokens)
-            async_save_tokens(self.hass, self.config_entry, self.client)
-            self.async_save_request_log()
+            self.async_after_requests()
 
         self._async_note_offline(offline)
         if self.rate_limited:
@@ -313,6 +332,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         if self.update_interval != self._base_interval:
             _LOGGER.info("Thermowatt poll recovered; back to %s interval", self._base_interval)
             self.update_interval = self._base_interval
+        self.polls += 1
         return self._apply_commanded(data)
 
 
@@ -373,6 +393,23 @@ async def _async_start(
 ) -> bool:
     """async_setup_entry after the client and its request log are ready."""
 
+    saved = entry.data.get(CONF_DEVICES)
+    read_at = entry.data.get(CONF_DEVICES_READ)
+    if (
+        saved
+        and client.has_tokens
+        and CONF_PASSWORD not in entry.data
+        and isinstance(read_at, (int, float))
+        and 0 <= time.time() - read_at < DEVICES_MAX_AGE
+    ):
+        # A restart doesn't read the heater list again (it rarely changes):
+        # the saved one is recent. The first status poll checks the session
+        # (a dead one goes to re-authentication, as before). Reconfigure and
+        # re-authentication clear the date, so the list is read after them.
+        devices: list[dict] | None = saved
+    else:
+        devices = None
+
     def _connect() -> list[dict]:
         # Reuse the stored session when possible; a restart should not cost a
         # password login. Fall back to exactly one login if it is dead.
@@ -387,8 +424,10 @@ async def _async_start(
         return client.list_devices()
 
     rate_limited: ThermowattRateLimitError | None = None
+    read_devices = devices is None
     try:
-        devices = await hass.async_add_executor_job(_connect)
+        if devices is None:
+            devices = await hass.async_add_executor_job(_connect)
     except ThermowattAuthError as err:
         raise ConfigEntryAuthFailed(str(err)) from err
     except ThermowattRateLimitError as err:
@@ -427,7 +466,7 @@ async def _async_start(
     if len(devices) == 0:
         raise ConfigEntryNotReady("No heaters on this Thermowatt account (yet)")
 
-    if rate_limited is None:
+    if rate_limited is None and read_devices:
         heaters = [
             {
                 "seriale": d["seriale"],
@@ -438,8 +477,9 @@ async def _async_start(
             for d in devices
             if d.get("seriale")
         ]
-        if entry.data.get(CONF_DEVICES) != heaters:
-            hass.config_entries.async_update_entry(entry, data={**entry.data, CONF_DEVICES: heaters})
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_DEVICES: heaters, CONF_DEVICES_READ: time.time()}
+        )
 
     coordinator = ThermowattCoordinator(hass, entry, client, devices, store)
     if rate_limited is None:
@@ -459,6 +499,17 @@ async def _async_start(
             )
     else:
         coordinator.async_start_rate_limited(rate_limited)
+
+    # Imported here: these modules import this one.
+    from .schedule import ThermowattScheduleCoordinator  # noqa: PLC0415
+    from .stats import ThermowattStatsCoordinator  # noqa: PLC0415
+
+    coordinator.stats = ThermowattStatsCoordinator(hass, entry, coordinator)
+    coordinator.schedule = ThermowattScheduleCoordinator(hass, entry, coordinator)
+    await coordinator.schedule.async_load()
+    # Both are read after status polls, only when due: no timers.
+    entry.async_on_unload(coordinator.async_add_listener(coordinator.stats.async_status_updated))
+    entry.async_on_unload(coordinator.async_add_listener(coordinator.schedule.async_status_updated))
 
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
@@ -495,10 +546,15 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     coordinator.async_clear_issue()
     # Now rather than after the save delay: a reload starts by reading it.
     await async_flush_request_log(coordinator.request_store, coordinator.client)
+    if coordinator.schedule is not None:
+        await coordinator.schedule.async_flush()
     await hass.async_add_executor_job(coordinator.client.session.close)
     return True
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Delete the entry's saved request log with it."""
+    """Delete the entry's saved request log and schedules with it."""
+    from .schedule import schedule_store  # noqa: PLC0415
+
     await request_log_store(hass, entry.entry_id).async_remove()
+    await schedule_store(hass, entry.entry_id).async_remove()

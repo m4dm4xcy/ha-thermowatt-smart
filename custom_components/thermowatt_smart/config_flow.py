@@ -18,6 +18,7 @@ from .const import (
     CONF_APP_VERSION,
     CONF_DEVICE_UUID,
     CONF_DEVICES,
+    CONF_DEVICES_READ,
     CONF_ELEMENT_KW,
     CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
@@ -160,7 +161,8 @@ class ThermowattConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except Exception as err:  # noqa: BLE001
                 errors["base"] = _error_key(err)
             else:
-                data = {k: v for k, v in entry.data.items() if k != CONF_PASSWORD}
+                # Without the list's date the reload reads the heater list again.
+                data = {k: v for k, v in entry.data.items() if k not in (CONF_PASSWORD, CONF_DEVICES_READ)}
                 return self._update_and_finish(
                     entry,
                     "reauth_successful",
@@ -211,7 +213,7 @@ class ThermowattConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 if current and not current & set(serials):
                     errors["base"] = "heater_not_shared"
                 else:
-                    data = {k: v for k, v in entry.data.items() if k != CONF_PASSWORD}
+                    data = {k: v for k, v in entry.data.items() if k not in (CONF_PASSWORD, CONF_DEVICES_READ)}
                     return self._update_and_finish(
                         entry,
                         "reconfigure_successful",

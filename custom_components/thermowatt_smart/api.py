@@ -50,7 +50,7 @@ _HOLIDAY_DAYS = 30
 _APP_IDENTITY = {"app": "MyThermowatt", "platform": "iOS", "lang": "en"}
 
 # Request kinds counted for the "API requests (24 h)" sensor.
-REQUEST_KINDS = ("status", "token_renewal", "login", "command", "device_list")
+REQUEST_KINDS = ("status", "token_renewal", "login", "command", "device_list", "stats", "schedule")
 _DAY = 86400
 
 
@@ -64,6 +64,10 @@ def _request_kind(method: str, url: str) -> str:
         return "login"
     if endpoint == "user-info":
         return "device_list"
+    if endpoint == "stats":
+        return "stats"
+    if endpoint == "raw-temperatures" and method == "GET":
+        return "schedule"
     return "command" if method == "POST" else "device_list"
 
 
@@ -168,9 +172,11 @@ class ThermowattClient:
         # Serialises requests so a poll and a user command can't both hit a
         # 401 and race to refresh the same refresh token.
         self._lock = threading.Lock()
-        # Refresh this many seconds before the token expires. The coordinator
-        # sets it to a bit more than the poll interval, so at least one poll
-        # lands inside the window.
+        # Refresh only this close to the token's expiry (slack for a clock
+        # that differs from the server's). Refreshing a poll earlier would
+        # cost more renewals: a request that finds the token expired renews
+        # it first anyway, for the same two requests. So a 30-minute token
+        # is renewed every third poll at 600 s (48 a day, not 72).
         self.refresh_margin: float = 120
         self._last_early_refresh: float = 0.0
         # (time, kind) of every request attempted in the last 24 h. Counted
@@ -449,8 +455,7 @@ class ThermowattClient:
             self.set_temperature(serial, current_setpoint)
             return
         if mode == "holiday":
-            ends = self.local_date() + datetime.timedelta(days=_HOLIDAY_DAYS)
-            self._request("POST", "/holiday", serial=serial, json={"end_date": ends.isoformat()})
+            self.set_holiday(serial, self.local_date() + datetime.timedelta(days=_HOLIDAY_DAYS))
             return
         if mode not in _BARE_MODE_ENDPOINTS:
             raise ValueError(f"Not a Thermowatt mode: {mode!r}")
@@ -458,3 +463,60 @@ class ThermowattClient:
             "POST", _BARE_MODE_ENDPOINTS[mode], serial=serial,
             headers={"Content-Type": "text/plain"}, data="",
         )
+
+    def set_holiday(self, serial: str, end_date: datetime.date) -> None:
+        """Holiday mode until this date; then the heater returns to its previous mode."""
+        self._request("POST", "/holiday", serial=serial, json={"end_date": end_date.isoformat()})
+
+    def get_stats(self, serial: str, mode: str) -> dict[str, Any]:
+        """The heater's heating records, as the app's consumption page reads them.
+
+        `mode` is "last" (the current period) or "prev" (the previous one)
+        followed by "day", "month" or "year", sent as a header. The answer's
+        `data` holds minutes of heating per hour, day or month.
+        """
+        result = self._result(self._request("GET", "/stats", serial=serial, headers={"mode": mode}))
+        if not isinstance(result, dict) or not isinstance(result.get("data"), dict):
+            raise ThermowattApiError(f"/stats for {serial} returned no data")
+        return result
+
+    def get_schedule(self, serial: str) -> list[list[int]]:
+        """The auto schedule: 7 days (Monday first) of 24 hourly temperatures in °C."""
+        result = self._result(self._request("GET", "/auto/raw-temperatures", serial=serial))
+        days = parse_schedule(result)
+        if days is None:
+            raise ThermowattApiError(f"/auto/raw-temperatures for {serial} returned no schedule")
+        return days
+
+    def set_schedule(self, serial: str, days: list[list[int]], minute_of_week: int) -> None:
+        """Save the whole auto schedule, as the app's schedule editor does.
+
+        `minute_of_week` is the heater's local time (Monday 00:00 = 0), which
+        the app sends with every save. The heater follows within a couple of
+        minutes; the cloud's copy (get_schedule) shows it only some minutes later.
+        """
+        if parse_schedule({"Time_prg": "0", **_schedule_fields(days)}) is None:
+            raise ValueError("A schedule is 7 days of 24 temperatures from 0 to 99 °C")
+        body = {"Time_prg": str(int(minute_of_week)), **_schedule_fields(days)}
+        self._request("POST", "/auto/raw-temperatures", serial=serial, json=body)
+
+    def set_comfort(self, serial: str, temp_c: int) -> None:
+        """T comfort, kept outside the scheduled hours (sent before the schedule, as the app does)."""
+        self._request("POST", "/tcomfort", serial=serial, json={"tcomfort": int(temp_c)})
+
+
+def _schedule_fields(days: list[list[int]]) -> dict[str, str]:
+    return {f"DayPrg_{d}": "".join(f"{int(v):02d}" for v in hours) for d, hours in enumerate(days)}
+
+
+def parse_schedule(result: Any) -> list[list[int]] | None:
+    """DayPrg_0..6 (48 digits each: 24 two-digit °C) -> 7 lists of 24 ints; None if malformed."""
+    if not isinstance(result, dict):
+        return None
+    days = []
+    for d in range(7):
+        text = result.get(f"DayPrg_{d}")
+        if not isinstance(text, str) or len(text) != 48 or not text.isascii() or not text.isdigit():
+            return None
+        days.append([int(text[i:i + 2]) for i in range(0, 48, 2)])
+    return days

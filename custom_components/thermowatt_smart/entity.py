@@ -3,11 +3,22 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import ThermowattCoordinator
-from .const import CMD_FAMILIES, CMD_ON_BIT, DEFAULT_ELEMENT_KW, DOMAIN, MAX_ELEMENT_KW, MIN_ELEMENT_KW
+from .api import ThermowattApiError
+from .const import (
+    CMD_FAMILIES,
+    CMD_ON_BIT,
+    DEFAULT_ELEMENT_KW,
+    DOMAIN,
+    MAX_ELEMENT_KW,
+    MIN_ELEMENT_KW,
+    REMOTE_CONTROL_BIT,
+)
 
 
 def as_int(value: Any) -> int | None:
@@ -52,7 +63,7 @@ def decode_mode(cmd: Any) -> str | None:
     return family if value & CMD_ON_BIT else "off"
 
 
-def _heater_device(coordinator: ThermowattCoordinator, serial: str) -> DeviceInfo:
+def heater_device(coordinator: ThermowattCoordinator, serial: str) -> DeviceInfo:
     """The device page for one heater, with firmware from its first reading."""
     reading = (coordinator.data or {}).get(serial, {})
     wifi = reading.get("Wifi_SW_Version")
@@ -78,7 +89,7 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
         self._serial = serial
         if key is not None:
             self._attr_unique_id = f"thermowatt_{serial}_{key}"
-        self._attr_device_info = _heater_device(coordinator, serial)
+        self._attr_device_info = heater_device(coordinator, serial)
 
     @property
     def status(self) -> dict[str, Any]:
@@ -93,3 +104,51 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
     def available(self) -> bool:
         # An offline heater's last reading is stale; don't show it as current.
         return super().available and not self.offline
+
+    async def _async_send(self, func, *args) -> None:
+        flags = as_int(self.status.get("WaterHeaterSts"))
+        if flags is not None and not flags & REMOTE_CONTROL_BIT:
+            # The knob isn't in its Wi-Fi position: the heater ignores remote
+            # commands (the app refuses them too). Nothing is sent. Without
+            # the field the command goes ahead, as before.
+            raise HomeAssistantError(
+                "This heater is in read-only mode: the knob on its thermostat "
+                "isn't in the Wi-Fi (OPK) position, so it can't be controlled "
+                "remotely. Turn the knob to Wi-Fi and try again after the next "
+                "status update."
+            )
+        if self.coordinator.rate_limited:
+            # Don't spend more of an exhausted quota; nothing is queued.
+            raise HomeAssistantError(
+                "Thermowatt is rate limiting this account; commands are paused "
+                "until a status poll succeeds again. Try later or use the app."
+            )
+        try:
+            await self.hass.async_add_executor_job(func, *args)
+        except ThermowattApiError as err:
+            raise HomeAssistantError(f"Thermowatt command failed: {err}") from err
+        finally:
+            self.coordinator.async_after_requests()
+        # No status poll here: right after a command the cloud still reports
+        # the old state, so a poll would cost a request and show stale values.
+        # A scheduled poll landing in that gap is handled by the coordinator's
+        # hold (_async_show_commanded).
+
+    @callback
+    def _async_show_commanded(self, changes: dict[str, str], replace: bool = False) -> None:
+        """Show an accepted command now instead of after the next poll.
+
+        Patches this heater's last /status in place (values as strings, like
+        the API) and asks the coordinator to hold these values: a poll in
+        the next few seconds still gets the pre-command state from the
+        cloud and must not undo them. Once the hold expires, polls show what
+        the heater reports, so a command it didn't apply is corrected then.
+        """
+        status = self.status
+        if not status:
+            return
+        self.coordinator.async_hold_commanded(self._serial, changes, replace=replace)
+        status.update(changes)
+        # Every entity of the heater shows it (the water heater's mode after
+        # a holiday date, the Heating sensor after off), not just this one.
+        self.coordinator.async_update_listeners()

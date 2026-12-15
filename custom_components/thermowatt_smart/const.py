@@ -44,17 +44,25 @@ CONF_DEVICE_UUID = "device_uuid"
 # Heater list (serial, name, type) from the last successful /user-info, so a
 # restart while rate limited can still set up and wait instead of reauth.
 CONF_DEVICES = "devices"
+# When the heater list was last read from /user-info (epoch seconds). A
+# restart within DEVICES_MAX_AGE reuses the saved list instead of reading it.
+CONF_DEVICES_READ = "devices_read"
+DEVICES_MAX_AGE: Final = 7 * 86400
 
 # Cmd is a bit field: bit 0 = on, the other bits = mode family. The same
 # family with bit 0 cleared means the heater is off (e.g. 8 = turned off from
 # manual, 16 = from auto, 64 = from holiday; 8 and 16 seen on real heaters).
 CMD_ON_BIT = 1
+HOLIDAY_CMD = 64  # the holiday family
 CMD_FAMILIES = {
     2: "eco",  # 3 when on
     8: "manual",  # 9 when on
     16: "auto",  # 17 when on
-    64: "holiday",  # 65 when on
+    HOLIDAY_CMD: "holiday",  # 65 when on
 }
+# The furthest return date the holiday date entity accepts (a typo guard;
+# the app's own limit isn't known).
+MAX_HOLIDAY_DAYS = 365
 # Off, then the families in Cmd bit order: the order shown in the UI.
 OPERATION_MODES = ["off", *CMD_FAMILIES.values()]
 
@@ -62,6 +70,8 @@ OPERATION_MODES = ["off", *CMD_FAMILIES.values()]
 # position, so the heater accepts remote commands. Without it the app goes
 # read-only, and so does the integration.
 REMOTE_CONTROL_BIT = 0x20
+# WaterHeaterSts bit 0: the element is heating.
+HEATING_BIT = 0x01
 
 # Used only when /status lacks the heater's own T_set_min / T_set_max
 # (20 / 70 on a Thermann Smart Electric).
@@ -80,3 +90,25 @@ CONF_ELEMENT_KW: Final = "element_kw"
 DEFAULT_ELEMENT_KW: Final = 3.0
 MIN_ELEMENT_KW: Final = 0.5
 MAX_ELEMENT_KW: Final = 10.0
+
+# The heater's own heating records (/stats, minutes of heating per day) for
+# the cloud energy sensor. Read after a status poll, at most hourly and only
+# if a poll has seen the element heating since the last read; otherwise
+# every 12 hours (short heats can fall between polls; the records add up,
+# so a late read still counts them). An idle day costs 2 requests per
+# heater, a day with heating a few more. The records are filled in within
+# the hour.
+STATS_MIN_INTERVAL: Final = 3600
+STATS_FALLBACK_INTERVAL: Final = 12 * 3600
+
+# The auto schedule (/auto/raw-temperatures). Kept across restarts; read
+# again after SCHEDULE_MAX_AGE, or (at most hourly) when /status's Tmsch
+# no longer matches it (edited in the app). After our own write the
+# cloud's copy lags for minutes, so for SCHEDULE_SETTLE our copy wins:
+# no read then. A write reads first unless our copy is fresh
+# (SCHEDULE_FRESH), so an edit made in the app isn't overwritten.
+SCHEDULE_MAX_AGE: Final = 24 * 3600
+SCHEDULE_RECHECK: Final = 3600
+SCHEDULE_SETTLE: Final = 15 * 60
+SCHEDULE_FRESH: Final = 5 * 60
+SCHEDULE_STORE_VERSION: Final = 1

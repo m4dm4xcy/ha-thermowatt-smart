@@ -92,7 +92,8 @@ One device per heater on your account, with:
   would also take the heater off its schedule. In another mode,
   `water_heater.set_temperature` is refused unless it also asks for manual
   (`operation_mode: manual`); any other `operation_mode` is refused. The
-  auto schedule and its temperatures are changed in the app.
+  auto schedule and its temperatures have their own entities (see **Auto
+  schedule** below).
 - The heater takes whole degrees, so the controls move in 1 °C steps. A
   value with decimals from an automation is rounded, halves up (44.5 becomes
   45).
@@ -139,9 +140,16 @@ One device per heater on your account, with:
 - **Power** - estimated power in W: the element power (set under Configure)
   while the heater reports heating, 0 W otherwise. No meter is involved; it
   changes at polls, so it can lag the element by up to one poll interval.
-- **Energy** - estimated kWh, from heating time x element power (set under
-  Configure). Only time between successful polls counts, so after an outage it
-  can under-count but never over-count. Works with the Energy dashboard.
+- **Cloud energy** - kWh from the heater's own heating records (the minutes
+  the element was on, as the app's consumption page shows them) x element
+  power (set under Configure). Short heats between polls count too, so this
+  is the more accurate of the two energy sensors. It updates when the records
+  are read: within about an hour after heating, otherwise every 12 hours.
+  Counting starts with its first reading, about an hour after setup; earlier
+  heating isn't added. Works with the Energy dashboard.
+- **Energy** - estimated kWh, from the heating flag at each poll x element
+  power. It updates at every poll but misses heats shorter than the poll
+  interval, and after an outage it can under-count but never over-count.
 - **Ambient temperature** (diagnostic).
 - **Wi-Fi signal** in dBm (diagnostic, disabled by default).
 
@@ -149,12 +157,38 @@ Disabled entities can be turned on from the device page. Entities from an
 earlier version keep whatever setting they had.
 - **API requests (24 h)** (diagnostic) - requests this integration sent to the
   Thermowatt cloud in the last 24 hours, split into status polls, token
-  renewals, logins, commands and device-list fetches. Counted locally, so it
+  renewals, logins, commands, device-list fetches, heating-record reads
+  (`stats`) and schedule reads (`schedule`). Counted locally, so it
   costs nothing, and kept across restarts (`counting_since`, `full_day`
   attributes). It stays available while polls fail.
 - **Time remaining** in minutes (diagnostic, disabled by default) - appears
   to be the heater's estimate of the time left to reach the target while
   heating; 0 when idle. Its meaning isn't confirmed.
+
+**Holiday until** - the date holiday mode ends, shown while the heater is in
+holiday mode; on that date it returns to its previous mode. Setting a date
+(tomorrow up to a year ahead) puts the heater in holiday mode until then.
+Choosing Holiday as the operation mode instead sets a return date 30 days
+ahead.
+
+**Auto schedule** (settings on the device page), as in the app: the hours each
+day when the heater heats to the scheduled temperature; all other hours it
+keeps the comfort temperature. Used in auto mode, and can be edited in any
+mode.
+- **Schedule Monday** ... **Schedule Sunday** - that day's on hours, like
+  `06-07, 12-18` (each range ends when heating stops: 12-18 is 12:00 to
+  18:00), or `off` for none. A single hour like `20` means 20:00 to 21:00.
+  At least one hour of the week must stay off.
+- **Scheduled temperature** - the temperature of the on hours.
+- **Comfort temperature** - kept outside the on hours; must be below the
+  scheduled temperature.
+
+The heater follows a change within about two minutes. The app can take
+several minutes longer to show it (it keeps its own copy). An edit made in
+the app shows here within a day, or within an hour if it changes the
+scheduled temperature. Before changing the schedule, Home Assistant reads it
+first (unless its copy is only minutes old), so edits made in the app aren't
+overwritten.
 
 **Binary sensors**
 - **Heating** - the element is on right now; raw device flags in the
@@ -179,8 +213,10 @@ The device page shows the heater and Wi-Fi module firmware versions and offers
 **Download diagnostics** for bug reports (email, tokens, serial numbers and
 names are removed).
 
-Everything comes from one `/status` request per heater per poll; extra
-entities don't add requests.
+Everything except Cloud energy and the auto schedule comes from one
+`/status` request per heater per poll; extra entities don't add requests.
+Cloud energy adds 2 to about 10 requests a day per heater, the schedule about
+1 (see below).
 
 ## Polling and rate limits
 
@@ -189,13 +225,24 @@ the app. Other projects saw a "Daily request limit exceeded"
 rejection after about **470 requests in a day**, and repeated rejections when
 polling every 60 s (~1,500 requests a day). This integration:
 
-- Polls `/status` once per heater every **10 minutes** by default: about 220
+- Polls `/status` once per heater every **10 minutes** by default: about 200
   requests a day including token renewals, leaving room for the app.
   Configurable from 240 to 3600 s; 600 s or more is recommended. If you
   never changed the interval, updating moves you from 5 to 10 minutes; a
   saved interval is kept.
-- Renews the session token shortly **before** it expires (it lasts about 30
-  minutes) instead of waiting for a request to be rejected.
+- Renews the session token only in its last minutes (it lasts about 30
+  minutes), just before the request that needs it: one renewal every third
+  poll at 10 minutes, and never a rejected request first.
+- Reads the heating records for Cloud energy only when there can be something
+  new: at most once an hour, and only if a poll has seen the element heating
+  since the last read; otherwise once every 12 hours to catch short heats.
+  Nothing is lost by reading late. Not right after a restart, and never while
+  the account is rate limited.
+- Reads the auto schedule once a day (sooner only if the heater reports a
+  different scheduled temperature), and keeps it across restarts.
+- Reads the heater list once when set up and then at most once a week; a
+  restart reuses the saved list. Reconfigure and re-authentication read it
+  again.
 - Recognises quota exhaustion however the cloud reports it: HTTP 429, or the
   more common HTTP 200 reply `{"success": false, "error": "Daily request limit
   exceeded"}`. Any other `success: false` reply counts as a failure too.
@@ -229,8 +276,7 @@ every 20 s while open.
   If Thermowatt changes it, things can stop working without warning. If
   sign-in starts failing after an app update, enter the new app version under
   **Reconfigure**.
-- Boost, holiday end dates and the auto schedule can't be changed from Home
-  Assistant yet; use the app.
+- Boost can't be changed from Home Assistant yet; use the app.
 
 Report problems in [this repository's issues](https://github.com/m4dm4xcy/ha-thermowatt-smart/issues).
 Report security problems privately instead; see [SECURITY.md](SECURITY.md).
