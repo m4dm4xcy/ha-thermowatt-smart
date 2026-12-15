@@ -145,8 +145,9 @@ One device per heater on your account, with:
   power (set under Configure). Short heats between polls count too, so this
   is the more accurate of the two energy sensors. It updates when the records
   are read: within about an hour after heating, otherwise every 12 hours.
-  Counting starts with its first reading, about an hour after setup; earlier
-  heating isn't added. Works with the Energy dashboard.
+  Its very first reading only sets the starting point (heating before it
+  isn't added), so it shows 0 kWh at first and counts from the next
+  reading. A restart doesn't reset it. Works with the Energy dashboard.
 - **Energy** - estimated kWh, from the heating flag at each poll x element
   power. It updates at every poll but misses heats shorter than the poll
   interval, and after an outage it can under-count but never over-count.
@@ -175,7 +176,7 @@ ahead.
 day when the heater heats to the scheduled temperature; all other hours it
 keeps the comfort temperature. Used in auto mode, and can be edited in any
 mode.
-- **Schedule Monday** ... **Schedule Sunday** - that day's on hours, like
+- **Schedule 1 Monday** ... **Schedule 7 Sunday** - that day's on hours, like
   `06-07, 12-18` (each range ends when heating stops: 12-18 is 12:00 to
   18:00), or `off` for none. A single hour like `20` means 20:00 to 21:00.
   At least one hour of the week must stay off.
@@ -191,7 +192,7 @@ first (unless its copy is only minutes old), so edits made in the app aren't
 overwritten.
 
 **Binary sensors**
-- **Heating** - the element is on right now; raw device flags in the
+- **Heating** - Heating while the element is on, Idle otherwise; raw device flags in the
   `status_flags` attribute.
 - **Boost** - boost is running. Disabled by default: only some thermostat
   models have boost (the app doesn't offer it on others).

@@ -37,10 +37,11 @@ class FlagDescription(BinarySensorEntityDescription):
 
 
 FLAG_SENSORS: tuple[FlagDescription, ...] = (
-    # The element is on right now (bit 0; 32 -> 33 seen while heating).
+    # The element is on right now (bit 0; 32 -> 33 seen while heating). No
+    # device class: "heat" would show Hot/Normal; the translation says
+    # Heating/Idle (states stay on/off for automations).
     FlagDescription(
-        key="heating", field="WaterHeaterSts", bit=0x01,
-        device_class=BinarySensorDeviceClass.HEAT, raw_attribute="status_flags",
+        key="heating", field="WaterHeaterSts", bit=0x01, raw_attribute="status_flags",
     ),
     # Paused because it's too hot around the heater; it resumes by itself as
     # it cools, so don't force heating.

@@ -112,7 +112,11 @@
     },
     "binary_sensor": {
       "heating": {
-        "name": "Heating"
+        "name": "Heating",
+        "state": {
+          "on": "Heating",
+          "off": "Idle"
+        }
       },
       "fault": {
         "name": "Fault"
@@ -140,25 +144,25 @@
     },
     "text": {
       "schedule_monday": {
-        "name": "Schedule Monday"
+        "name": "Schedule 1 Monday"
       },
       "schedule_tuesday": {
-        "name": "Schedule Tuesday"
+        "name": "Schedule 2 Tuesday"
       },
       "schedule_wednesday": {
-        "name": "Schedule Wednesday"
+        "name": "Schedule 3 Wednesday"
       },
       "schedule_thursday": {
-        "name": "Schedule Thursday"
+        "name": "Schedule 4 Thursday"
       },
       "schedule_friday": {
-        "name": "Schedule Friday"
+        "name": "Schedule 5 Friday"
       },
       "schedule_saturday": {
-        "name": "Schedule Saturday"
+        "name": "Schedule 6 Saturday"
       },
       "schedule_sunday": {
-        "name": "Schedule Sunday"
+        "name": "Schedule 7 Sunday"
       }
     },
     "number": {
