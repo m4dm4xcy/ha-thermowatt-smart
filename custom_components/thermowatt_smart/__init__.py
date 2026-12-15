@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
@@ -68,6 +69,16 @@ def stored_tokens(entry: ConfigEntry) -> tuple[str | None, str | None]:
     return entry.data.get(CONF_ACCESS_TOKEN), entry.data.get(CONF_REFRESH_TOKEN)
 
 
+def device_flag(value: Any) -> bool | None:
+    """A /user-info flag (0/1, "0"/"1" or a bool) -> True/False; None if absent or unreadable."""
+    if value is None or isinstance(value, bool):
+        return value
+    try:
+        return bool(int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def request_log_store(hass: HomeAssistant, entry_id: str) -> Store:
     """Where this entry's request log (API requests sensor) is kept across restarts."""
     return Store(hass, REQUEST_LOG_VERSION, f"{DOMAIN}.requests.{entry_id}")
@@ -122,6 +133,11 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self.devices = {d["seriale"]: d.get("nome", "Boiler") for d in devices if d.get("seriale")}
         # /user-info "type", e.g. "TMEC"; shown as the model ID on the device page.
         self.device_types = {d["seriale"]: d.get("type") for d in devices if d.get("seriale")}
+        # /user-info "drm_visible": whether the heater has demand response
+        # (Australia); the app hides it otherwise. None when not reported.
+        self.drm_visible = {
+            d["seriale"]: device_flag(d.get("drm_visible")) for d in devices if d.get("seriale")
+        }
         # What this setup was built from, so the update listener can tell a
         # real change (options, account, a new session from a flow: reload)
         # from this integration saving its own refreshed tokens (no reload).
@@ -413,7 +429,12 @@ async def _async_start(
 
     if rate_limited is None:
         heaters = [
-            {"seriale": d["seriale"], "nome": d.get("nome", "Boiler"), "type": d.get("type")}
+            {
+                "seriale": d["seriale"],
+                "nome": d.get("nome", "Boiler"),
+                "type": d.get("type"),
+                "drm_visible": device_flag(d.get("drm_visible")),
+            }
             for d in devices
             if d.get("seriale")
         ]

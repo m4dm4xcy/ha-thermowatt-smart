@@ -20,6 +20,10 @@ from .api import ThermowattApiError
 from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN, MAX_TEMP, MIN_TEMP, OPERATION_MODES, REMOTE_CONTROL_BIT
 from .entity import ThermowattEntity, as_float, as_int, decode_mode
 
+# Heater types without boost: the app only offers boost for some types, and
+# a "TMEC" heater's settings report no boost temperature or duration.
+NO_BOOST_TYPES = {"TMEC"}
+
 # Mode -> Cmd value with the on bit set (the inverse of decode_mode).
 MODE_CMD = {mode: family | CMD_ON_BIT for family, mode in CMD_FAMILIES.items()}
 
@@ -153,11 +157,19 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         attributes = {
             name: as_float(self.status.get(field))
             for name, field in EXTRA_ATTRIBUTES.items()
-            if self.status.get(field) is not None
+            if self.status.get(field) is not None and self._applies(name)
         }
         if not NATIVE_STEP:
             attributes["target_temp_step"] = TEMPERATURE_STEP
         return attributes
+
+    def _applies(self, attribute: str) -> bool:
+        """Whether an attribute means anything for this heater (shown when unsure)."""
+        if attribute == "boost_temperature":
+            return self.coordinator.device_types.get(self._serial) not in NO_BOOST_TYPES
+        if attribute == "demand_response_status":
+            return self.coordinator.drm_visible.get(self._serial) is not False
+        return True
 
     @callback
     def _handle_coordinator_update(self) -> None:

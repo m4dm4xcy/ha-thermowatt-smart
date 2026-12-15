@@ -124,8 +124,9 @@ One device per heater on your account, with:
   corrected. In eco, auto and holiday the target temperature updates at the
   next poll, because it comes from the heater.
 - Attributes: `manual_setpoint`, `scheduled_temperature` (auto, during
-  scheduled hours), `boost_temperature`, `frost_protection_temperature`,
-  `demand_response_status`.
+  scheduled hours), `frost_protection_temperature` (the antifreeze target),
+  plus `boost_temperature` on heaters with boost and `demand_response_status`
+  on heaters with demand response (Australia), as the app shows them.
 
 **Sensors**
 - **Temperature** - current water temperature.

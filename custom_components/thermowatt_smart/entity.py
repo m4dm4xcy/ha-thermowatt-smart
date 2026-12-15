@@ -14,7 +14,7 @@ def as_int(value: Any) -> int | None:
     """The API sends every value as a string ("38"); convert, or None."""
     try:
         return int(float(value))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # "inf" can't be an int
         return None
 
 
