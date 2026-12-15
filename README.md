@@ -143,18 +143,23 @@ One device per heater on your account, with:
   can under-count but never over-count. Works with the Energy dashboard.
 - **Ambient temperature** (diagnostic).
 - **Wi-Fi signal** in dBm (diagnostic, disabled by default).
+
+Disabled entities can be turned on from the device page. Entities from an
+earlier version keep whatever setting they had.
 - **API requests (24 h)** (diagnostic) - requests this integration sent to the
   Thermowatt cloud in the last 24 hours, split into status polls, token
   renewals, logins, commands and device-list fetches. Counted locally, so it
   costs nothing, and kept across restarts (`counting_since`, `full_day`
   attributes). It stays available while polls fail.
-- **Time remaining** in minutes (diagnostic) - appears to be the heater's
-  estimate of the time left to reach the target while heating; 0 when idle.
+- **Time remaining** in minutes (diagnostic, disabled by default) - appears
+  to be the heater's estimate of the time left to reach the target while
+  heating; 0 when idle. Its meaning isn't confirmed.
 
 **Binary sensors**
 - **Heating** - the element is on right now; raw device flags in the
   `status_flags` attribute.
-- **Boost** - boost is running.
+- **Boost** - boost is running. Disabled by default: only some thermostat
+  models have boost (the app doesn't offer it on others).
 - **Fault** (diagnostic) - on when the heater reports an error code (see
   **Errors** for which); the raw codes are in the attributes.
 - **Anti-legionella cycle** (diagnostic) - on while the heater runs its

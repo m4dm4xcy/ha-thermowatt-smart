@@ -70,7 +70,9 @@ STATUS_SENSORS: tuple[StatusSensorDescription, ...] = (
     ),
     # Minutes. Read 20 while heating 40 -> 46 C in manual and 0 when idle,
     # so probably the time left to reach the target; not yet confirmed to
-    # count down, so the name stays neutral.
+    # count down, so the name stays neutral. The app doesn't use the field,
+    # so it is disabled by default (since 0.12.1; existing entities keep
+    # their setting).
     StatusSensorDescription(
         key="time_remaining",
         field="TimeRemaining",
@@ -79,6 +81,7 @@ STATUS_SENSORS: tuple[StatusSensorDescription, ...] = (
         state_class=SensorStateClass.MEASUREMENT,
         native_unit_of_measurement=UnitOfTime.MINUTES,
         entity_category=EntityCategory.DIAGNOSTIC,
+        entity_registry_enabled_default=False,
     ),
 )
 

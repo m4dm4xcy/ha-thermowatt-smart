@@ -54,9 +54,12 @@ FLAG_SENSORS: tuple[FlagDescription, ...] = (
         key="anti_legionella", field="WaterHeaterSts", bit=ANTI_LEGIONELLA_BIT,
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
+    # Only some thermostat models have boost (the app offers it by heater
+    # type; "TMEC" heaters don't get it), so disabled by default (0.12.1).
     FlagDescription(
         key="boost", field="WaterHeaterSts", bit=BOOST_BIT,
         device_class=BinarySensorDeviceClass.RUNNING,
+        entity_registry_enabled_default=False,
     ),
     # The thermostat's knob is in its Wi-Fi ("OPK") position. Off means the
     # heater only follows its knob: commands from here are refused.
