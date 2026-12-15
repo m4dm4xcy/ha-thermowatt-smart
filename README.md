@@ -256,6 +256,13 @@ polling every 60 s (~1,500 requests a day). This integration:
   retried later), so they don't spend more of the quota.
 - Doesn't poll after a command: the cloud still reports the old state for a
   while, so a poll would cost a request and show stale values.
+- Sends nothing when a command asks for what the heater already shows (the
+  same mode, setpoint, holiday date, schedule hours or temperature), so
+  automations that repeat themselves don't spend the quota. The mode,
+  setpoint and holiday date are only compared with a reading from the last
+  2 minutes or with Home Assistant's own command since the last poll; with
+  an older reading (the app may have changed something) the command is
+  sent. The schedule is compared after reading it again if needed.
 - If Home Assistant restarts while the account is rate limited, the
   integration still starts with the heaters it knew, shows the entities as
   unavailable and waits, without asking for your password.

@@ -30,6 +30,7 @@ from .const import (
     CONF_DEVICES,
     CONF_DEVICES_READ,
     DEVICES_MAX_AGE,
+    FRESH_READING_SECONDS,
     CONF_POLL_INTERVAL,
     CONF_REFRESH_TOKEN,
     DEFAULT_POLL_INTERVAL,
@@ -160,6 +161,10 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # Successful polls so far. Listeners also run when a command is shown
         # before the next poll; this tells those apart from real readings.
         self.polls = 0
+        # When the last successful poll finished, and the fields our own
+        # commands have set since (per heater): see state_is_current.
+        self.last_poll_at: datetime | None = None
+        self.sent: dict[str, dict[str, str]] = {}
         # Read the heating records and the auto schedule (set at setup).
         self.stats: Any = None
         self.schedule: Any = None
@@ -196,6 +201,8 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         """
         held = {} if replace or serial not in self._commanded else dict(self._commanded[serial][0])
         held.update(changes)
+        sent = {} if replace else self.sent.get(serial, {})
+        self.sent[serial] = {**sent, **changes}
         self._commanded[serial] = (held, dt_util.utcnow() + timedelta(seconds=COMMAND_HOLD_SECONDS))
 
     def _apply_commanded(self, data: dict[str, dict]) -> dict[str, dict]:
@@ -333,7 +340,27 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             _LOGGER.info("Thermowatt poll recovered; back to %s interval", self._base_interval)
             self.update_interval = self._base_interval
         self.polls += 1
+        self.last_poll_at = dt_util.utcnow()
+        self.sent = {}
         return self._apply_commanded(data)
+
+    def state_is_current(self, serial: str, fields: tuple[str, ...]) -> bool:
+        """Whether this heater's shown values for these fields are known to be current.
+
+        True if a poll read them within FRESH_READING_SECONDS, or our own
+        command set them all since the last poll. Used to skip commands that
+        ask for what the heater already shows; an older reading could miss a
+        change made in the app.
+        """
+        if serial in self.offline or not self.last_update_success:
+            return False
+        if self.last_poll_at is not None and dt_util.utcnow() - self.last_poll_at <= timedelta(
+            seconds=FRESH_READING_SECONDS
+        ):
+            return True
+        sent = self.sent.get(serial, {})
+        status = (self.data or {}).get(serial, {})
+        return all(field in sent and status.get(field) == sent[field] for field in fields)
 
 
 @callback

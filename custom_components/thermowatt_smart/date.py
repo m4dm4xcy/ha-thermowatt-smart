@@ -59,6 +59,8 @@ class ThermowattHolidayDate(ThermowattEntity, DateEntity):
                 f"Choose a return date from tomorrow to {MAX_HOLIDAY_DAYS} days ahead "
                 f"(asked for {value.isoformat()})."
             )
+        if self._already(("Cmd", "Time_Back_Cmd"), self.native_value == value):
+            return  # already on holiday until then
         await self._async_send(self.coordinator.client.set_holiday, self._serial, value)
         self._async_show_commanded(
             {"Cmd": str(HOLIDAY_CMD | CMD_ON_BIT), "Time_Back_Cmd": str(minutes_until(value))},

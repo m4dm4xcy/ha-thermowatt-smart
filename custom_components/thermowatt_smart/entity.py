@@ -105,6 +105,13 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
         # An offline heater's last reading is stale; don't show it as current.
         return super().available and not self.offline
 
+    def _already(self, fields: tuple[str, ...], shows_it: bool) -> bool:
+        """True if the heater already shows what a command asks for, and that's current.
+
+        Then the command is skipped: nothing is sent, nothing to spend quota on.
+        """
+        return shows_it and self.coordinator.state_is_current(self._serial, fields)
+
     async def _async_send(self, func, *args) -> None:
         flags = as_int(self.status.get("WaterHeaterSts"))
         if flags is not None and not flags & REMOTE_CONTROL_BIT:

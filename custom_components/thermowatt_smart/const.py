@@ -35,6 +35,11 @@ QUOTA_BACKOFF_INTERVAL = 3600
 # it holds back at most one scheduled poll; a command the heater didn't apply
 # shows on the poll after that.
 COMMAND_HOLD_SECONDS = 90
+# A command asking for what the heater already shows is skipped (nothing
+# sent) only if that state is known to be current: read by a poll at most
+# this long ago, or set by our own command since the last poll. Older
+# readings may miss a change made in the app, so the command goes ahead.
+FRESH_READING_SECONDS = 120
 
 # Keys under which tokens are persisted in the config entry, so a restart
 # refreshes the session instead of sending a new password login.

@@ -210,6 +210,11 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
             )
         # The limits are whole degrees, so rounding stays inside them.
         temp = whole_degrees(asked)
+        if self._already(
+            ("Cmd", "T_SetPoint"),
+            self.current_operation == "manual" and as_int(self.status.get("T_SetPoint")) == temp,
+        ):
+            return  # already in manual at this setpoint: nothing to send
         await self._async_send(self.coordinator.client.set_temperature, self._serial, temp)
         self._manual_setpoint = temp
         self._async_show_commanded(
@@ -225,6 +230,10 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
                 "mode can't be chosen here. Wait for the next status update or "
                 "switch to manual in the app."
             )
+        # Already in this mode: nothing to send. Not for holiday, where
+        # choosing it again sets a new return date.
+        if operation_mode != "holiday" and self._already(("Cmd",), self.current_operation == operation_mode):
+            return
         await self._async_send(
             self.coordinator.client.set_mode, self._serial, operation_mode, setpoint
         )

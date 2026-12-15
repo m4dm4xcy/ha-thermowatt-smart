@@ -291,6 +291,8 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
                 # Kept even if the change is refused: the read isn't wasted.
                 self.data[serial] = known
             new_days = change(known)
+            if new_days == known.days and (comfort is None or comfort == comfort_of(known.days)):
+                return  # the schedule already says this: nothing to send
             if comfort is not None:
                 client.set_comfort(serial, comfort)
             client.set_schedule(serial, new_days, self.minute_of_week(zone_name))
