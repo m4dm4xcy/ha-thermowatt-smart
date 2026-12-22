@@ -12,7 +12,7 @@ from homeassistant.util import dt as dt_util
 
 from . import ThermowattCoordinator
 from .const import CMD_ON_BIT, DOMAIN, HOLIDAY_CMD, MAX_HOLIDAY_DAYS
-from .entity import ThermowattEntity, as_int, decode_mode
+from .entity import ThermowattEntity, as_int, decode_mode, minutes_until
 
 
 async def async_setup_entry(
@@ -20,12 +20,6 @@ async def async_setup_entry(
 ) -> None:
     coordinator: ThermowattCoordinator = hass.data[DOMAIN][entry.entry_id]
     async_add_entities(ThermowattHolidayDate(coordinator, serial) for serial in coordinator.devices)
-
-
-def minutes_until(day: date) -> int:
-    """Whole minutes from now until the start of `day` in Home Assistant's time zone."""
-    start = dt_util.start_of_local_day(day)
-    return max(0, int((start - dt_util.now()).total_seconds() // 60))
 
 
 class ThermowattHolidayDate(ThermowattEntity, DateEntity):

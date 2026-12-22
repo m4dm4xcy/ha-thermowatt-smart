@@ -15,6 +15,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    ATTR_UNIT_OF_MEASUREMENT,
     SIGNAL_STRENGTH_DECIBELS_MILLIWATT,
     EntityCategory,
     UnitOfEnergy,
@@ -24,9 +25,9 @@ from homeassistant.const import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
+from homeassistant.util.unit_conversion import EnergyConverter
 
 from . import ThermowattCoordinator
 from .api import REQUEST_KINDS
@@ -294,7 +295,7 @@ class ThermowattEnergySensor(ThermowattEntity, RestoreSensor):
         self._counted_until = now
 
 
-class ThermowattCloudEnergySensor(CoordinatorEntity[ThermowattStatsCoordinator], RestoreEntity, SensorEntity):
+class ThermowattCloudEnergySensor(CoordinatorEntity[ThermowattStatsCoordinator], RestoreSensor):
     """Energy from the heater's own records: minutes of heating x element power.
 
     The cloud counts every minute the element heats (what the app's
@@ -327,7 +328,16 @@ class ThermowattCloudEnergySensor(CoordinatorEntity[ThermowattStatsCoordinator],
         await super().async_added_to_hass()
         last = await self.async_get_last_state()
         if last is not None:
-            self._kwh = as_float(last.state) or 0.0
+            saved = await self.async_get_last_sensor_data()
+            if saved is not None:
+                self._kwh = as_float(saved.native_value) or 0.0
+            else:
+                # Saved before 0.13.4: only the state as shown, in the unit
+                # chosen for the entity (Wh, for example).
+                self._kwh = as_float(last.state) or 0.0
+                unit = last.attributes.get(ATTR_UNIT_OF_MEASUREMENT)
+                if unit in EnergyConverter.VALID_UNITS:
+                    self._kwh = EnergyConverter.convert(self._kwh, unit, UnitOfEnergy.KILO_WATT_HOUR)
             month = last.attributes.get("month")
             minutes = as_int(last.attributes.get("heating_minutes"))
             if isinstance(month, str) and minutes is not None:
@@ -374,3 +384,5 @@ class ThermowattCloudEnergySensor(CoordinatorEntity[ThermowattStatsCoordinator],
             added += minutes
         self._kwh += added / 60 * self._kw
         self._month, self._minutes = month, minutes
+        # Only now: until it is counted, reads keep fetching the previous month.
+        self.coordinator.known_month[self._serial] = month

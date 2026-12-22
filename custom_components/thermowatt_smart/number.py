@@ -77,17 +77,13 @@ class ThermowattScheduledTemperature(_ScheduleTemperature):
         temp = _whole(value)
         if not self.native_min_value <= temp <= self._highest:
             raise refuse(f"{temp} °C is outside {self.native_min_value:g}-{self._highest} °C (above T comfort)")
-        known = self.known
-        if known is not None and scheduled_of(known.days) is None:
-            # No hour is on: nothing to send. Kept for the first on hour.
-            known.scheduled = temp
-            self.coordinator.schedule.async_written()
-            return
 
         def change(schedule: HeaterSchedule) -> list[list[int]]:
             if temp <= comfort_of(schedule.days):
                 raise refuse(f"{temp} °C isn't above T comfort ({comfort_of(schedule.days)} °C)")
-            schedule.scheduled = temp
+            if scheduled_of(schedule.days) is None:
+                # No hour is on: nothing to send. Kept for the first on hour.
+                schedule.scheduled = temp
             return with_scheduled(schedule.days, temp)
 
         await self._async_write(change)

@@ -45,7 +45,7 @@ _LOGGER = logging.getLogger(__name__)
 _TIMEOUT = 15
 # Modes switched with a bodyless POST; manual and holiday carry a body.
 _BARE_MODE_ENDPOINTS = {"eco": "/eco", "auto": "/auto", "off": "/off"}
-_HOLIDAY_DAYS = 30
+HOLIDAY_DAYS = 30
 # How the app identifies itself; the version is added per client.
 _APP_IDENTITY = {"app": "MyThermowatt", "platform": "iOS", "lang": "en"}
 
@@ -172,6 +172,7 @@ class ThermowattClient:
         # Serialises requests so a poll and a user command can't both hit a
         # 401 and race to refresh the same refresh token.
         self._lock = threading.Lock()
+        self._closed = False
         # Refresh only this close to the token's expiry (slack for a clock
         # that differs from the server's). Refreshing a poll earlier would
         # cost more renewals: a request that finds the token expired renews
@@ -335,7 +336,10 @@ class ThermowattClient:
         A reply without them raises `on_error`, or returns False when it's None.
         """
         try:
-            self._access_token, self._refresh_token = self._parse_tokens(resp)
+            access, refresh = self._parse_tokens(resp)
+            if not all(isinstance(token, str) and token for token in (access, refresh)):
+                raise ValueError("empty tokens")  # keep the ones we have
+            self._access_token, self._refresh_token = access, refresh
         except (KeyError, ValueError, TypeError) as err:
             if on_error is None:
                 return False
@@ -343,6 +347,12 @@ class ThermowattClient:
         return True
 
     # ------------------------------------------------------------------ requests
+
+    def close(self) -> None:
+        """Wait for a running request, then send no more. The tokens are final after this."""
+        with self._lock:
+            self._closed = True
+        self.session.close()
 
     def _refresh_early_locked(self) -> None:
         """Refresh before expiry if the token says it's due. Caller holds the lock.
@@ -388,6 +398,8 @@ class ThermowattClient:
         extra_headers = kwargs.pop("headers", None) or {}
 
         with self._lock:
+            if self._closed:
+                raise ThermowattApiError("The integration is unloading")
             if not self.has_tokens:
                 raise ThermowattAuthError("Not logged in")
 
@@ -455,7 +467,7 @@ class ThermowattClient:
             self.set_temperature(serial, current_setpoint)
             return
         if mode == "holiday":
-            self.set_holiday(serial, self.local_date() + datetime.timedelta(days=_HOLIDAY_DAYS))
+            self.set_holiday(serial, self.local_date() + datetime.timedelta(days=HOLIDAY_DAYS))
             return
         if mode not in _BARE_MODE_ENDPOINTS:
             raise ValueError(f"Not a Thermowatt mode: {mode!r}")

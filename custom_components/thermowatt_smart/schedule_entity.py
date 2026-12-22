@@ -42,8 +42,12 @@ class ThermowattScheduleEntity(ThermowattEntity):
     ) -> None:
         """Save a changed schedule (and T comfort first, if given), then show it."""
         schedule = self.coordinator.schedule
-        await self._async_send(schedule.write_job(self._serial, change, comfort))
-        schedule.async_written()
+        async with schedule.write_lock(self._serial):
+            try:
+                await self._async_send(schedule.write_job(self._serial, change, comfort))
+            finally:
+                # Also after a failure: the job may have read a newer copy.
+                schedule.async_written()
 
 
 def refuse(message: str) -> ServiceValidationError:

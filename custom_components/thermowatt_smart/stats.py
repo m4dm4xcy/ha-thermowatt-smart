@@ -18,7 +18,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from . import ThermowattCoordinator
-from .api import ThermowattApiError, ThermowattDeviceOfflineError
+from .api import ThermowattApiError, ThermowattAuthError, ThermowattRateLimitError
 from .const import DOMAIN, HEATING_BIT, STATS_FALLBACK_INTERVAL, STATS_MIN_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
@@ -28,11 +28,14 @@ def heating_minutes(result: dict[str, Any]) -> int | None:
     """Total minutes of heating in a /stats answer (all slots, all tariff bands).
 
     Each slot is like {"f1": 0, "f23": "4"}; values may be numbers or
-    numeric strings. None if nothing in it is readable.
+    numeric strings. 0 if it has no slots (a month that has just begun);
+    None if nothing in it is readable.
     """
     data = result.get("data")
     if not isinstance(data, dict):
         return None
+    if not data:
+        return 0
     total, readable = 0, False
     for slot in data.values():
         if not isinstance(slot, dict):
@@ -70,7 +73,8 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self._reading = False
         self._seen_poll = status.polls
         # Month ("2026-12") each heater's sensor last counted, so a new month
-        # triggers one read of the previous one. Seeded by the sensors.
+        # triggers one read of the previous one. Kept by the sensors, once
+        # they have counted it.
         self.known_month: dict[str, str] = {}
 
     @callback
@@ -106,25 +110,34 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         finally:
             self._reading = False
 
-    def _read_every_heater(self) -> dict[str, dict]:
+    def _read_every_heater(self) -> tuple[dict[str, dict], ThermowattApiError | None]:
+        """The records that could be read, and the last error, if any.
+
+        One heater without records doesn't keep the others from theirs; a
+        rate limit or an expired session stops the round.
+        """
         client = self.status.client
         data: dict[str, dict] = {}
+        error: ThermowattApiError | None = None
         for serial in self.status.devices:
             if serial in self.status.offline:
                 continue
             try:
                 month = client.get_stats(serial, "lastmonth")
-            except ThermowattDeviceOfflineError:
-                continue
-            prev = None
-            known = self.known_month.get(serial)
-            if known is not None and month.get("reference") not in (None, known):
-                try:
+                prev = None
+                known = self.known_month.get(serial)
+                if known is not None and month.get("reference") not in (None, known):
+                    # If this fails, neither is counted: the next read tries
+                    # both again, so the old month's last minutes aren't lost.
                     prev = client.get_stats(serial, "prevmonth")
-                except ThermowattDeviceOfflineError:
-                    prev = None
+            except (ThermowattRateLimitError, ThermowattAuthError) as err:
+                return data, err
+            except ThermowattApiError as err:
+                _LOGGER.debug("Couldn't read the heating records of %s: %s", serial, err)
+                error = err
+                continue
             data[serial] = {"month": month, "prev": prev}
-        return data
+        return data, error
 
     async def _async_update_data(self) -> dict[str, dict]:
         # Whatever happens, wait a full interval before the next try: a
@@ -132,14 +145,12 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self._last_read = dt_util.utcnow()
         self._heating_seen = False
         try:
-            data = await self.hass.async_add_executor_job(self._read_every_heater)
-        except ThermowattApiError as err:
-            # The status poll handles rate limits and expired sessions.
-            raise UpdateFailed(f"Couldn't read the heating records: {err}") from err
+            data, error = await self.hass.async_add_executor_job(self._read_every_heater)
         finally:
             self.status.async_after_requests()
-        for serial, answers in data.items():
-            reference = answers["month"].get("reference")
-            if isinstance(reference, str):
-                self.known_month[serial] = reference
+        if isinstance(error, ThermowattRateLimitError):
+            self.status.async_note_rate_limit(error)
+        if error is not None and not data:
+            # The status poll handles an expired session.
+            raise UpdateFailed(f"Couldn't read the heating records: {error}") from error
         return data

@@ -1,15 +1,17 @@
 """Base entity shared by all Thermowatt Smart platforms."""
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
 
 from homeassistant.core import callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from . import ThermowattCoordinator
-from .api import ThermowattApiError
+from .api import ThermowattApiError, ThermowattRateLimitError
 from .const import (
     CMD_FAMILIES,
     CMD_ON_BIT,
@@ -34,6 +36,12 @@ def as_float(value: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+def minutes_until(day: date) -> int:
+    """Whole minutes from now until the start of `day` in Home Assistant's time zone."""
+    start = dt_util.start_of_local_day(day)
+    return max(0, int((start - dt_util.now()).total_seconds() // 60))
 
 
 def valid_element_kw(value: Any) -> float:
@@ -132,7 +140,11 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
             )
         try:
             await self.hass.async_add_executor_job(func, *args)
+        except ThermowattRateLimitError as err:
+            self.coordinator.async_note_rate_limit(err)
+            raise HomeAssistantError(f"Thermowatt command failed: {err}") from err
         except ThermowattApiError as err:
+            self.coordinator.async_command_failed(self._serial)
             raise HomeAssistantError(f"Thermowatt command failed: {err}") from err
         finally:
             self.coordinator.async_after_requests()

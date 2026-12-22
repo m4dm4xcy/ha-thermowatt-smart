@@ -36,6 +36,7 @@ from .const import (
     DEFAULT_POLL_INTERVAL,
     DOMAIN,
     MAX_BACKOFF_INTERVAL,
+    MAX_RETRY_AFTER,
     MIN_POLL_INTERVAL,
     QUOTA_BACKOFF_INTERVAL,
     REQUEST_LOG_SAVE_DELAY,
@@ -161,10 +162,14 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # Successful polls so far. Listeners also run when a command is shown
         # before the next poll; this tells those apart from real readings.
         self.polls = 0
-        # When the last successful poll finished, and the fields our own
-        # commands have set since (per heater): see state_is_current.
+        # When the last successful poll finished, and per heater the fields
+        # our own commands have set since (with the time) and when a command
+        # last failed: see state_is_current.
         self.last_poll_at: datetime | None = None
-        self.sent: dict[str, dict[str, str]] = {}
+        self.sent: dict[str, dict[str, tuple[str, datetime]]] = {}
+        self._failed_at: dict[str, datetime] = {}
+        # Set once unloading starts: nothing is saved or shown after that.
+        self.unloading = False
         # Read the heating records and the auto schedule (set at setup).
         self.stats: Any = None
         self.schedule: Any = None
@@ -183,10 +188,51 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         listener as soon as the entry is saved, and it must see this as our
         own save (no reload).
         """
+        if self.unloading:
+            return  # async_close saves the final tokens; unload writes the log
+        self._async_save_tokens()
+        self.async_save_request_log()
+
+    @callback
+    def _async_save_tokens(self) -> None:
+        if stored_tokens(self.config_entry) != self.persisted_tokens:
+            return  # a sign-in just saved a new session: don't undo it
         if all(self.client.tokens):
             self.persisted_tokens = tuple(self.client.tokens)
         async_save_tokens(self.hass, self.config_entry, self.client)
-        self.async_save_request_log()
+
+    async def async_close(self) -> None:
+        """Stop sending (on unload) and keep the tokens of a renewal still running.
+
+        Unloading cancels a running poll, but not the request in its worker
+        thread: wait for that one, or the tokens it receives would be lost.
+        """
+        self.unloading = True
+        await self.hass.async_add_executor_job(self.client.close)
+        self._async_save_tokens()
+
+    @callback
+    def async_note_rate_limit(self, err: ThermowattRateLimitError) -> None:
+        """A command or an extra read was rate limited: pause as a refused poll does.
+
+        Commands are refused until a poll succeeds, and the next poll waits
+        for the backoff. The last reading stays on screen; it is still recent.
+        """
+        if self.rate_limited or self.unloading:
+            return
+        _LOGGER.warning("Thermowatt is rate limiting this account (%s); pausing commands", err)
+        self.rate_limited = True
+        self._back_off(err.retry_after, quota=err.daily)
+        self._async_rate_limit_issue(err)
+        if self.last_update_success:
+            # Same data: this only restarts the timer with the new interval.
+            self.async_set_updated_data(self.data)
+
+    @callback
+    def async_command_failed(self, serial: str) -> None:
+        """The cloud may have applied a failed command (a lost reply): trust nothing shown before it."""
+        self.sent.pop(serial, None)
+        self._failed_at[serial] = dt_util.utcnow()
 
     @callback
     def async_hold_commanded(self, serial: str, changes: dict[str, str], replace: bool = False) -> None:
@@ -202,8 +248,9 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         held = {} if replace or serial not in self._commanded else dict(self._commanded[serial][0])
         held.update(changes)
         sent = {} if replace else self.sent.get(serial, {})
-        self.sent[serial] = {**sent, **changes}
-        self._commanded[serial] = (held, dt_util.utcnow() + timedelta(seconds=COMMAND_HOLD_SECONDS))
+        now = dt_util.utcnow()
+        self.sent[serial] = {**sent, **{field: (value, now) for field, value in changes.items()}}
+        self._commanded[serial] = (held, now + timedelta(seconds=COMMAND_HOLD_SECONDS))
 
     def _apply_commanded(self, data: dict[str, dict]) -> dict[str, dict]:
         """Overlay held commands on a fresh reading; drop them once confirmed or expired."""
@@ -237,6 +284,8 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         """Show a Repairs notice while rate limited; remove it when polling recovers."""
         if err is None:
             ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
+            return
+        if self.unloading:
             return
         minutes = round((self.update_interval or self._base_interval).total_seconds() / 60)
         ir.async_create_issue(
@@ -295,19 +344,21 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self.offline = offline
 
     def _back_off(self, retry_after: float | None, quota: bool = False) -> None:
+        asked = timedelta(seconds=min(retry_after or 0, MAX_RETRY_AFTER))
         if quota:
             # Daily quota exhausted: the reset time is unknown, so check hourly
             # rather than spending requests that will only be refused.
             self.update_interval = max(
                 timedelta(seconds=QUOTA_BACKOFF_INTERVAL),
-                timedelta(seconds=retry_after or 0),
+                asked,
                 self._base_interval,
             )
             return
         current = self.update_interval or self._base_interval
-        wanted = max(current * 2, timedelta(seconds=retry_after or 0))
         ceiling = max(timedelta(seconds=MAX_BACKOFF_INTERVAL), self._base_interval)
-        self.update_interval = min(wanted, ceiling)
+        # Never sooner than now (an error during the hourly quota wait must
+        # not shorten it) or than the cloud asked for.
+        self.update_interval = max(min(current * 2, ceiling), current, asked)
 
     async def _async_update_data(self) -> dict[str, dict]:
         try:
@@ -347,20 +398,25 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
     def state_is_current(self, serial: str, fields: tuple[str, ...]) -> bool:
         """Whether this heater's shown values for these fields are known to be current.
 
-        True if a poll read them within FRESH_READING_SECONDS, or our own
-        command set them all since the last poll. Used to skip commands that
-        ask for what the heater already shows; an older reading could miss a
-        change made in the app.
+        True if a poll read them, or our own command set them all, within
+        FRESH_READING_SECONDS. Used to skip commands that ask for what the
+        heater already shows; anything older could miss a change made in the
+        app. After a failed command (which may have been applied) a poll
+        counts only once the cloud has had time to show it.
         """
         if serial in self.offline or not self.last_update_success:
             return False
-        if self.last_poll_at is not None and dt_util.utcnow() - self.last_poll_at <= timedelta(
-            seconds=FRESH_READING_SECONDS
+        oldest = dt_util.utcnow() - timedelta(seconds=FRESH_READING_SECONDS)
+        failed = self._failed_at.get(serial)
+        if self.last_poll_at is not None and self.last_poll_at >= oldest and (
+            failed is None or self.last_poll_at - failed >= timedelta(seconds=COMMAND_HOLD_SECONDS)
         ):
             return True
         sent = self.sent.get(serial, {})
         status = (self.data or {}).get(serial, {})
-        return all(field in sent and status.get(field) == sent[field] for field in fields)
+        return all(
+            field in sent and status.get(field) == sent[field][0] and sent[field][1] >= oldest for field in fields
+        )
 
 
 @callback
@@ -556,6 +612,8 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
     reload to this listener, as Home Assistant 2026.12 requires.
     """
     coordinator: ThermowattCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None and coordinator.unloading:
+        return  # saving the last tokens; the next setup reads the entry as it is
     if (
         coordinator is not None
         and coordinator.entry_snapshot == entry_snapshot(entry)
@@ -569,13 +627,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Stop polling, drop the Repairs notice, save the request log, close the HTTP session."""
     if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
         return False
+    # Before anything is written: a running request may still renew the tokens.
+    await hass.data[DOMAIN][entry.entry_id].async_close()
     coordinator: ThermowattCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
     coordinator.async_clear_issue()
     # Now rather than after the save delay: a reload starts by reading it.
     await async_flush_request_log(coordinator.request_store, coordinator.client)
     if coordinator.schedule is not None:
         await coordinator.schedule.async_flush()
-    await hass.async_add_executor_job(coordinator.client.session.close)
     return True
 
 

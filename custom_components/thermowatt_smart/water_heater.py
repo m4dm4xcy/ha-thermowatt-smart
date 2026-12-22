@@ -1,6 +1,7 @@
 """Water heater platform for Thermowatt Smart."""
 from __future__ import annotations
 
+from datetime import timedelta
 import math
 from typing import Any
 
@@ -14,10 +15,12 @@ from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util import dt as dt_util
 
 from . import ThermowattCoordinator
+from .api import HOLIDAY_DAYS
 from .const import CMD_FAMILIES, CMD_ON_BIT, DOMAIN, MAX_TEMP, MIN_TEMP, OPERATION_MODES
-from .entity import ThermowattEntity, as_float, as_int, decode_mode
+from .entity import ThermowattEntity, as_float, as_int, decode_mode, minutes_until
 
 # Heater types without boost: the app only offers boost for some types, and
 # a "TMEC" heater's settings report no boost temperature or duration.
@@ -244,7 +247,12 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         elif operation_mode in MODE_CMD:
             # The target in eco/auto/holiday comes from the heater; leave it
             # until the next poll.
-            self._async_show_commanded({"Cmd": str(MODE_CMD[operation_mode])}, replace=True)
+            changes = {"Cmd": str(MODE_CMD[operation_mode])}
+            if operation_mode == "holiday":
+                # The return date that was sent, for the Holiday until entity.
+                end = dt_util.now().date() + timedelta(days=HOLIDAY_DAYS)
+                changes["Time_Back_Cmd"] = str(minutes_until(end))
+            self._async_show_commanded(changes, replace=True)
         elif operation_mode == "off":
             # Off = the current family with the on bit cleared. If the current
             # Cmd is unknown, don't guess; the next poll shows it.
