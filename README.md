@@ -140,17 +140,20 @@ One device per heater on your account, with:
 - **Power** - estimated power in W: the element power (set under Configure)
   while the heater reports heating, 0 W otherwise. No meter is involved; it
   changes at polls, so it can lag the element by up to one poll interval.
-- **Cloud energy** - kWh from the heater's own heating records (the minutes
-  the element was on, as the app's consumption page shows them) x element
-  power (set under Configure). Short heats between polls count too, so this
-  is the more accurate of the two energy sensors. It updates when the records
+- **Energy** - kWh from the heater's own heating records (the minutes the
+  element was on, as the app's consumption page shows them) x element power
+  (set under Configure). Short heats between polls count too, so this is the
+  one to use on the Energy dashboard. It updates when the records
   are read: within about an hour after heating, otherwise every 12 hours.
   Its very first reading only sets the starting point (heating before it
   isn't added), so it shows 0 kWh at first and counts from the next
-  reading. A restart doesn't reset it. Works with the Energy dashboard.
-- **Energy** - estimated kWh, from the heating flag at each poll x element
-  power. It updates at every poll but misses heats shorter than the poll
-  interval, and after an outage it can under-count but never over-count.
+  reading. A restart doesn't reset it.
+- **Estimated energy** (disabled by default) - kWh from the heating flag at
+  each poll x element power. It updates at every poll and needs no extra
+  requests, but misses heats shorter than the poll interval, and after an
+  outage it can under-count but never over-count. Over a week it agrees with
+  Energy within about 1%. Existing installs keep it enabled (with its old
+  entity ID); disable it if you don't need it.
 - **Ambient temperature** (diagnostic).
 - **Wi-Fi signal** in dBm (diagnostic, disabled by default).
 
@@ -214,9 +217,9 @@ The device page shows the heater and Wi-Fi module firmware versions and offers
 **Download diagnostics** for bug reports (email, tokens, serial numbers and
 names are removed).
 
-Everything except Cloud energy and the auto schedule comes from one
+Everything except Energy and the auto schedule comes from one
 `/status` request per heater per poll; extra entities don't add requests.
-Cloud energy adds 2 to about 10 requests a day per heater, the schedule about
+Energy adds 2 to about 10 requests a day per heater, the schedule about
 1 (see below).
 
 ## Polling and rate limits
@@ -234,7 +237,7 @@ polling every 60 s (~1,500 requests a day). This integration:
 - Renews the session token only in its last minutes (it lasts about 30
   minutes), just before the request that needs it: one renewal every third
   poll at 10 minutes, and never a rejected request first.
-- Reads the heating records for Cloud energy only when there can be something
+- Reads the heating records for Energy only when there can be something
   new: at most once an hour, and only if a poll has seen the element heating
   since the last read; otherwise once every 12 hours to catch short heats.
   Nothing is lost by reading late. Not right after a restart, and never while

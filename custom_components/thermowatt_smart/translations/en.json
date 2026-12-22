@@ -86,7 +86,7 @@
         "name": "Temperature"
       },
       "energy": {
-        "name": "Energy"
+        "name": "Estimated energy"
       },
       "power": {
         "name": "Power"
@@ -107,7 +107,7 @@
         "name": "Errors"
       },
       "cloud_energy": {
-        "name": "Cloud energy"
+        "name": "Energy"
       }
     },
     "binary_sensor": {

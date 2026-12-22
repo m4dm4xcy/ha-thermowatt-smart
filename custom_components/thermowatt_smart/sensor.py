@@ -231,9 +231,13 @@ class ThermowattEnergySensor(ThermowattEntity, RestoreSensor):
     says the element is on, the element's rated power (Configure, default
     3 kW) counts for the time in between. Rough tracking only; it can
     under-count after outages and never counts time it has no reading for.
+    Named "Estimated energy"; disabled by default since 0.13.3 (existing
+    installs keep their setting): the heater's own records ("Energy",
+    ThermowattCloudEnergySensor) are the better figure.
     """
 
     _attr_translation_key = "energy"
+    _attr_entity_registry_enabled_default = False
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_state_class = SensorStateClass.TOTAL_INCREASING
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
