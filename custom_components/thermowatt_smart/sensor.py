@@ -24,6 +24,7 @@ from homeassistant.const import (
     UnitOfTime,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
@@ -34,7 +35,7 @@ from .api import REQUEST_KINDS
 from .const import CONF_ELEMENT_KW, DOMAIN, HEATING_BIT
 from .entity import ThermowattEntity, as_float, as_int, heater_device, valid_element_kw
 from .errors import active_errors
-from .stats import ThermowattStatsCoordinator, heating_minutes
+from .stats import ThermowattStatsCoordinator, heating_minutes, month_is_older
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -101,9 +102,16 @@ async def async_setup_entry(
         new.append(ThermowattErrorSensor(coordinator, serial))
     if coordinator.devices:
         # The request count belongs to the account, not a heater; it goes
-        # on the first heater's device.
-        first = next(iter(coordinator.devices))
-        new.append(ThermowattApiRequestsSensor(coordinator, first))
+        # on the first heater's device, and stays on the one that has it
+        # should the cloud list them in another order.
+        registry = er.async_get(hass)
+        owners = [
+            serial for serial in coordinator.devices
+            if registry.async_get_entity_id("sensor", DOMAIN, f"thermowatt_{serial}_api_requests")
+        ]
+        # min: the same one every time, should several have had it.
+        owner = min(owners) if owners else next(iter(coordinator.devices))
+        new.append(ThermowattApiRequestsSensor(coordinator, owner))
     async_add_entities(new)
 
 
@@ -277,8 +285,8 @@ class ThermowattEnergySensor(ThermowattEntity, RestoreSensor):
         new_poll = self.coordinator.polls != self._counted_poll
         self._counted_poll = self.coordinator.polls
         if self.coordinator.last_update_success and new_poll:
-            if self.offline:
-                # The reading is the stale one from before it went offline:
+            if not self.coordinator.has_reading(self._serial):
+                # The reading is a stale one (offline, or this read failed):
                 # count nothing, and don't let the gap count later either.
                 self._counted_until = dt_util.utcnow()
             else:
@@ -370,6 +378,8 @@ class ThermowattCloudEnergySensor(CoordinatorEntity[ThermowattStatsCoordinator],
         minutes = heating_minutes(answers["month"])
         if not isinstance(month, str) or minutes is None:
             return
+        if self._month is not None and month_is_older(month, self._month):
+            return  # an answer from before the month changed: already counted
         added = 0
         if self._month is None:
             pass  # the first read: start counting from here

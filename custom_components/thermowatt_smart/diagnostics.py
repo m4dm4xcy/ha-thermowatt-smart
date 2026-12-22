@@ -45,6 +45,7 @@ async def async_get_config_entry_diagnostics(
         "last_update_success": coordinator.last_update_success,
         # Numbered like the status below, never by serial.
         "offline_heaters": [i for i, serial in enumerate(serials, 1) if serial in coordinator.offline],
+        "failed_heaters": [i for i, serial in enumerate(serials, 1) if serial in coordinator.failed],
     }
     # Heaters are numbered instead of named by serial.
     result["status"] = {

@@ -10,7 +10,6 @@ later (so a read right after a write would undo it here).
 """
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass, field, replace
 import logging
 import re
@@ -22,8 +21,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 from homeassistant.util import dt as dt_util
 
-from . import ThermowattCoordinator
-from .api import ThermowattApiError, ThermowattAuthError, ThermowattRateLimitError
+from . import ThermowattCoordinator, retry_wait
+from .api import ThermowattApiError, ThermowattAuthError, ThermowattDeviceOfflineError, ThermowattRateLimitError
 from .const import (
     DOMAIN,
     SCHEDULE_FRESH,
@@ -126,11 +125,21 @@ class HeaterSchedule:
     # When saving a change last failed. The heater may have taken (part of) it,
     # so for a while the same values are sent again instead of skipped.
     failed_at: float = 0.0
+    # T comfort itself (kept apart from the hours) may differ from the lowest
+    # hour: it was sent, but the change then failed. Until one succeeds.
+    comfort_unsure: bool = False
 
 
 def remembered(days: list[list[int]], known: HeaterSchedule | None) -> int | None:
-    """The on hours' temperature, or the last one known if these days have none."""
-    return scheduled_of(days) or (known and (scheduled_of(known.days) or known.scheduled)) or None
+    """The on hours' temperature, or the last one known if these days have none.
+
+    One that isn't above T comfort (raised since) is no use and left out.
+    """
+    choices = [scheduled_of(days)]
+    if known is not None:
+        choices += [scheduled_of(known.days), known.scheduled]
+    comfort = comfort_of(days)
+    return next((value for value in choices if value is not None and value > comfort), None)
 
 
 class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedule]]):
@@ -150,12 +159,9 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
         self._tried: dict[str, float] = {}
         self._reading = False
         self._seen_poll = status.polls
-        # A change is made to the whole week, so changes go one at a time:
-        # made at once, each would undo the others.
-        self._locks: dict[str, asyncio.Lock] = {}
-
-    def write_lock(self, serial: str) -> asyncio.Lock:
-        return self._locks.setdefault(serial, asyncio.Lock())
+        # Reads that failed in a row, per heater: each waits longer.
+        self._failures: dict[str, int] = {}
+        self._flushed = False
 
     async def async_load(self) -> None:
         try:
@@ -188,6 +194,7 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
                 days=days, read_at=float(read_at),
                 scheduled=scheduled if isinstance(scheduled, int) else None,
                 written_at=written, failed_at=failed,
+                comfort_unsure=item.get("comfort_unsure") is True,
             )
 
     def _export(self) -> dict:
@@ -195,23 +202,28 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
             serial: {
                 "days": s.days, "read_at": s.read_at, "scheduled": s.scheduled,
                 "written_at": s.written_at, "failed_at": s.failed_at,
+                "comfort_unsure": s.comfort_unsure,
             }
             for serial, s in self.data.items()
         }
 
     @callback
     def _async_save(self) -> None:
+        if self._flushed:
+            return  # unloaded: the next setup's file must not be overwritten
         self.store.async_delay_save(self._export, 5)
 
     async def async_flush(self) -> None:
         """Write the copies now (on unload: a reload reads them first). Errors are logged."""
+        self._flushed = True
         try:
             await self.store.async_save(self._export())
         except Exception:  # noqa: BLE001 - only costs a read later
             _LOGGER.warning("Couldn't save the Thermowatt schedules", exc_info=True)
 
     def _due(self, serial: str, now: float) -> bool:
-        if now - self._tried.get(serial, 0.0) < SCHEDULE_RECHECK:
+        wait = retry_wait(self._failures[serial]) if serial in self._failures else SCHEDULE_RECHECK
+        if now - self._tried.get(serial, 0.0) < wait:
             return False  # tried (or read) recently
         known = self.data.get(serial)
         if known is None or now - known.read_at >= SCHEDULE_MAX_AGE:
@@ -237,7 +249,7 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
         if self._reading or self.status.rate_limited:
             return
         now = dt_util.utcnow().timestamp()
-        due = [s for s in self.status.devices if s not in self.status.offline and self._due(s, now)]
+        due = [s for s in self.status.devices if self.status.has_reading(s) and self._due(s, now)]
         if due:
             self._reading = True
             self.config_entry.async_create_background_task(
@@ -250,42 +262,54 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
             for serial in serials:
                 self._tried[serial] = now
             try:
-                days, limited = await self.hass.async_add_executor_job(self._read, serials)
+                days, refused, limited = await self.hass.async_add_executor_job(self._read, serials)
             finally:
                 self.status.async_after_requests()
             if limited is not None:
                 self.status.async_note_rate_limit(limited)
+            for serial in refused:
+                self._failures[serial] = self._failures.get(serial, 0) + 1
             for serial, value in days.items():
+                self._failures.pop(serial, None)
                 known = self.data.get(serial)
                 if known is not None and (
                     now - known.written_at < SCHEDULE_SETTLE or now - known.failed_at < SCHEDULE_SETTLE
                 ):
                     continue  # written meanwhile: our copy is newer
-                self.data[serial] = HeaterSchedule(days=value, read_at=now, scheduled=remembered(value, known))
+                self.data[serial] = HeaterSchedule(
+                    days=value, read_at=now, scheduled=remembered(value, known),
+                    comfort_unsure=known is not None and known.comfort_unsure,
+                )
             if days:
                 self._async_save()
                 self.async_set_updated_data(self.data)
         finally:
             self._reading = False
 
-    def _read(self, serials: list[str]) -> tuple[dict[str, list[list[int]]], ThermowattRateLimitError | None]:
-        """The schedules that could be read, and the rate limit that stopped it, if any.
+    def _read(
+        self, serials: list[str]
+    ) -> tuple[dict[str, list[list[int]]], list[str], ThermowattRateLimitError | None]:
+        """The schedules that could be read, the heaters that failed, and a rate limit that stopped it.
 
         One heater without a readable schedule doesn't keep the others from
         theirs. An expired session stops it too; the status poll handles that.
         """
         out: dict[str, list[list[int]]] = {}
+        refused: list[str] = []
         for serial in serials:
             try:
                 out[serial] = self.status.client.get_schedule(serial)
             except ThermowattRateLimitError as err:
-                return out, err
+                return out, refused, err
             except ThermowattAuthError as err:
                 _LOGGER.debug("Couldn't read the Thermowatt schedule: %s", err)
                 break
+            except ThermowattDeviceOfflineError:
+                continue  # the status poll shows it; read it when it's back
             except ThermowattApiError as err:
                 _LOGGER.debug("Couldn't read the Thermowatt schedule: %s", err)
-        return out, None
+                refused.append(serial)
+        return out, refused, None
 
     @staticmethod
     def minute_of_week(zone_name: object) -> int:
@@ -309,8 +333,8 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
         """A blocking job for the entity's command path: read if stale, change, save.
 
         Reads the cloud's copy first unless ours is fresh or is our own
-        recent write (which the cloud doesn't show yet). Run it holding
-        write_lock.
+        recent write (which the cloud doesn't show yet). Only one may run
+        at a time per heater (_async_command).
         """
         zone_name = (self.status.data or {}).get(serial, {}).get("Country")
         client = self.status.client
@@ -322,26 +346,33 @@ class ThermowattScheduleCoordinator(DataUpdateCoordinator[dict[str, HeaterSchedu
                 now - known.read_at >= SCHEDULE_FRESH and now - known.written_at >= SCHEDULE_SETTLE
             ):
                 days = client.get_schedule(serial)
+                self._failures.pop(serial, None)
                 known = HeaterSchedule(
                     days=days, read_at=now, scheduled=remembered(days, known),
                     failed_at=known.failed_at if known else 0.0,
+                    comfort_unsure=known is not None and known.comfort_unsure,
                 )
                 # Kept even if the change is refused: the read isn't wasted.
                 self.data[serial] = known
             new_days = change(known)
             settled = now - known.failed_at >= SCHEDULE_SETTLE
-            if settled and new_days == known.days and (comfort is None or comfort == comfort_of(known.days)):
+            if settled and new_days == known.days and (
+                comfort is None or (comfort == comfort_of(known.days) and not known.comfort_unsure)
+            ):
                 return  # the schedule already says this: nothing to send
             try:
                 if comfort is not None:
                     client.set_comfort(serial, comfort)
                 client.set_schedule(serial, new_days, self.minute_of_week(zone_name))
             except ThermowattApiError:
-                self.data[serial] = replace(known, failed_at=now)
+                self.data[serial] = replace(
+                    known, failed_at=now, comfort_unsure=known.comfort_unsure or comfort is not None
+                )
                 raise
             self.data[serial] = HeaterSchedule(
                 days=new_days, read_at=now, written_at=now,
                 scheduled=remembered(new_days, known),
+                comfort_unsure=known.comfort_unsure and comfort is None,
             )
 
         return job

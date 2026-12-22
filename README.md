@@ -112,6 +112,9 @@ One device per heater on your account, with:
   ```
   Calling `set_operation_mode: manual` and then `set_temperature` also works,
   but costs two requests and runs at the old setpoint in between.
+- Commands for a heater are sent one at a time. If an automation is stopped
+  or restarted while its command is being sent, that command still finishes
+  and the next one waits for it.
 - Commands are refused while the heater is in **read-only mode**: the knob
   on its thermostat has to be in the Wi-Fi (OPK) position for remote control,
   as in the app. The **Remote control** sensor shows which position it is in.
@@ -211,7 +214,9 @@ overwritten.
 - **Online** (diagnostic) - off while the Thermowatt cloud reports the heater
   as not connected ("Water heater not found", usually its Wi-Fi is down).
   Meanwhile the heater's other entities are unavailable, the energy sensor
-  counts nothing, and polling carries on at the normal interval.
+  counts nothing, and polling carries on at the normal interval. The same
+  goes for a heater the cloud gives no readings for while another heater on
+  the account answers, except that Online is then unavailable too.
 
 The device page shows the heater and Wi-Fi module firmware versions and offers
 **Download diagnostics** for bug reports (email, tokens, serial numbers and
@@ -243,7 +248,12 @@ polling every 60 s (~1,500 requests a day). This integration:
   Nothing is lost by reading late. Not right after a restart, and never while
   the account is rate limited.
 - Reads the auto schedule once a day (sooner only if the heater reports a
-  different scheduled temperature), and keeps it across restarts.
+  different scheduled temperature), and keeps it across restarts. If a
+  heater has no schedule or heating records to read, it is asked less and
+  less often, down to once a day.
+- Limits `homeassistant.update_entity`: a poll asked for that way is ignored
+  within 4 minutes of the last one, or during the longer wait after an error.
+  Energy is never read this way.
 - Reads the heater list once when set up and then at most once a week; a
   restart reuses the saved list. Reconfigure and re-authentication read it
   again.

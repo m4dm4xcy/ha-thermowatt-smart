@@ -1,14 +1,15 @@
 """The Thermowatt Smart integration (Thermowatt-based smart electric water heaters)."""
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta
 import logging
 import time
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, EVENT_HOMEASSISTANT_STOP, Platform
+from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
@@ -87,6 +88,15 @@ def device_flag(value: Any) -> bool | None:
         return None
 
 
+def retry_wait(failures: int) -> float:
+    """Seconds to leave a heater alone after its extra reads failed this often in a row.
+
+    An hour, doubling up to a day: a heater type without a schedule or
+    heating records must not cost a request every hour.
+    """
+    return min(3600 * 2 ** min(max(failures, 1) - 1, 10), 86400)
+
+
 def request_log_store(hass: HomeAssistant, entry_id: str) -> Store:
     """Where this entry's request log (API requests sensor) is kept across restarts."""
     return Store(hass, REQUEST_LOG_VERSION, f"{DOMAIN}.requests.{entry_id}")
@@ -158,6 +168,11 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # Heaters the cloud reports as not connected (Wi-Fi down). Their
         # entities are unavailable (except Online) until a reading arrives.
         self.offline: set[str] = set()
+        # Heaters whose last read failed while others answered. Also
+        # unavailable; the poll itself counts as a success.
+        self.failed: set[str] = set()
+        # One command at a time per heater, each run to its end.
+        self._command_locks: dict[str, asyncio.Lock] = {}
         self.request_store = request_store
         # Successful polls so far. Listeners also run when a command is shown
         # before the next poll; this tells those apart from real readings.
@@ -166,6 +181,8 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # our own commands have set since (with the time) and when a command
         # last failed: see state_is_current.
         self.last_poll_at: datetime | None = None
+        # When the last poll started, or a rate limit began a new wait.
+        self._tried_at: datetime | None = None
         self.sent: dict[str, dict[str, tuple[str, datetime]]] = {}
         self._failed_at: dict[str, datetime] = {}
         # Set once unloading starts: nothing is saved or shown after that.
@@ -201,6 +218,36 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             self.persisted_tokens = tuple(self.client.tokens)
         async_save_tokens(self.hass, self.config_entry, self.client)
 
+    def has_reading(self, serial: str) -> bool:
+        """Whether the last poll read this heater (else its data is an older reading)."""
+        return serial not in self.offline and serial not in self.failed
+
+    def command_lock(self, serial: str) -> asyncio.Lock:
+        return self._command_locks.setdefault(serial, asyncio.Lock())
+
+    async def async_request_refresh(self) -> None:
+        """A poll asked for by hand (homeassistant.update_entity).
+
+        Ignored sooner after the last try than the minimum poll interval (or
+        the current backoff, after an error) and while a sign-in is needed,
+        so an automation can't use up the daily quota this way. It still
+        works for an entry whose automatic polling is switched off.
+        """
+        wait = timedelta(seconds=MIN_POLL_INTERVAL)
+        if self.rate_limited or not self.last_update_success:
+            wait = max(wait, self.update_interval or self._base_interval)
+        if isinstance(self.last_exception, ConfigEntryAuthFailed) and not self.last_update_success:
+            return
+        if self._tried_at is not None and dt_util.utcnow() - self._tried_at < wait:
+            _LOGGER.debug("Ignoring a request to update now: too soon after the last poll")
+            return
+        await super().async_request_refresh()
+
+    async def async_stop(self, _event: Event) -> None:
+        """Home Assistant is stopping, which doesn't unload entries: keep the last tokens."""
+        await self.async_close()
+        self.async_save_request_log()  # written with the final writes
+
     async def async_close(self) -> None:
         """Stop sending (on unload) and keep the tokens of a renewal still running.
 
@@ -209,6 +256,9 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         """
         self.unloading = True
         await self.hass.async_add_executor_job(self.client.close)
+        for lock in list(self._command_locks.values()):
+            async with lock:  # let commands finish; none can send any more
+                pass
         self._async_save_tokens()
 
     @callback
@@ -223,6 +273,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         _LOGGER.warning("Thermowatt is rate limiting this account (%s); pausing commands", err)
         self.rate_limited = True
         self._back_off(err.retry_after, quota=err.daily)
+        self._tried_at = dt_util.utcnow()
         self._async_rate_limit_issue(err)
         if self.last_update_success:
             # Same data: this only restarts the timer with the new interval.
@@ -232,6 +283,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
     def async_command_failed(self, serial: str) -> None:
         """The cloud may have applied a failed command (a lost reply): trust nothing shown before it."""
         self.sent.pop(serial, None)
+        self._commanded.pop(serial, None)
         self._failed_at[serial] = dt_util.utcnow()
 
     @callback
@@ -311,26 +363,40 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         """Start after a rate limit at setup: no data yet, first poll after the backoff."""
         self.rate_limited = True
         self._back_off(err.retry_after, quota=err.daily)
+        self._tried_at = dt_util.utcnow()
         self._async_rate_limit_issue(err)
         self.async_set_update_error(UpdateFailed(f"{err}; first poll in {self.update_interval}"))
 
-    def _read_every_heater(self) -> tuple[dict[str, dict], set[str]]:
+    def _read_every_heater(self) -> tuple[dict[str, dict], set[str], set[str]]:
         """One /status per heater: the only request a poll makes.
 
         The heater list itself (/user-info) is read once, at setup. A heater
         the cloud reports as offline keeps its last reading (its entities
         show unavailable) and doesn't fail the poll: the cloud answered, so
-        there's nothing to back off from.
+        there's nothing to back off from. The same goes for a heater whose
+        read fails while another one answers; if none does, the poll fails.
         """
         readings: dict[str, dict] = {}
         offline: set[str] = set()
+        failed: set[str] = set()
+        error: ThermowattApiError | None = None
         for serial in self.devices:
             try:
                 readings[serial] = self.client.get_status(serial)
             except ThermowattDeviceOfflineError:
                 offline.add(serial)
                 readings[serial] = dict((self.data or {}).get(serial, {}))
-        return readings, offline
+            except (ThermowattAuthError, ThermowattRateLimitError):
+                raise  # about the account, not this heater
+            except ThermowattApiError as err:
+                failed.add(serial)
+                readings[serial] = dict((self.data or {}).get(serial, {}))
+                error = err
+        if error is not None and len(failed) + len(offline) == len(self.devices):
+            raise error
+        if failed - self.failed:
+            _LOGGER.warning("Couldn't read %s of %s Thermowatt heaters: %s", len(failed), len(self.devices), error)
+        return readings, offline, failed
 
     @callback
     def _async_note_offline(self, offline: set[str]) -> None:
@@ -361,8 +427,9 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         self.update_interval = max(min(current * 2, ceiling), current, asked)
 
     async def _async_update_data(self) -> dict[str, dict]:
+        self._tried_at = dt_util.utcnow()
         try:
-            data, offline = await self.hass.async_add_executor_job(self._read_every_heater)
+            data, offline, failed = await self.hass.async_add_executor_job(self._read_every_heater)
         except ThermowattAuthError as err:
             # Stops polling and asks the user to re-authenticate. We never
             # retry a password login automatically.
@@ -384,6 +451,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             self.async_after_requests()
 
         self._async_note_offline(offline)
+        self.failed = failed
         if self.rate_limited:
             self._async_rate_limit_issue(None)
         self.rate_limited = False
@@ -404,7 +472,7 @@ class ThermowattCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         app. After a failed command (which may have been applied) a poll
         counts only once the cloud has had time to show it.
         """
-        if serial in self.offline or not self.last_update_success:
+        if not self.has_reading(serial) or not self.last_update_success:
             return False
         oldest = dt_util.utcnow() - timedelta(seconds=FRESH_READING_SECONDS)
         failed = self._failed_at.get(serial)
@@ -467,6 +535,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception:
         # A failed setup is retried (or reauthenticated) with a new client
         # that reads the log first: write this attempt's requests now.
+        await hass.async_add_executor_job(client.close)
         await async_flush_request_log(store, client)
         raise
 
@@ -598,6 +667,7 @@ async def _async_start(
     hass.data[DOMAIN][entry.entry_id] = coordinator
     remove_listener = entry.add_update_listener(_async_update_listener)
     entry.async_on_unload(remove_listener)
+    entry.async_on_unload(hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, coordinator.async_stop))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True

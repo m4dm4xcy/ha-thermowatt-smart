@@ -99,7 +99,7 @@ class ThermowattOnlineBinarySensor(ThermowattEntity, BinarySensorEntity):
 
     @property
     def available(self) -> bool:
-        return self.coordinator.last_update_success
+        return self.coordinator.last_update_success and self._serial not in self.coordinator.failed
 
     @property
     def is_on(self) -> bool:

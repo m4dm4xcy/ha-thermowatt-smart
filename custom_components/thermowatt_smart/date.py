@@ -47,6 +47,9 @@ class ThermowattHolidayDate(ThermowattEntity, DateEntity):
         return (dt_util.now() + timedelta(minutes=minutes + 1)).date()
 
     async def async_set_value(self, value: date) -> None:
+        await self._async_command(lambda: self._async_change_date(value))
+
+    async def _async_change_date(self, value: date) -> None:
         today = dt_util.now().date()
         if not today < value <= today + timedelta(days=MAX_HOLIDAY_DAYS):
             raise ServiceValidationError(

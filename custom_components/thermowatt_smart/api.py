@@ -439,7 +439,7 @@ class ThermowattClient:
     def list_devices(self) -> list[dict[str, Any]]:
         """The heaters this account can see (its own and ones shared with it)."""
         result = self._result(self._request("GET", "/user-info"))
-        return result.get("termostati", []) if isinstance(result, dict) else []
+        return (result.get("termostati") or []) if isinstance(result, dict) else []
 
     def get_status(self, serial: str) -> dict[str, Any]:
         result = self._result(self._request("GET", "/status", serial=serial))

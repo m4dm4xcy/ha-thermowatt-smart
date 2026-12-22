@@ -1,7 +1,10 @@
 """Base entity shared by all Thermowatt Smart platforms."""
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
 from datetime import date
+import logging
 from typing import Any
 
 from homeassistant.core import callback
@@ -21,6 +24,8 @@ from .const import (
     MIN_ELEMENT_KW,
     REMOTE_CONTROL_BIT,
 )
+
+_LOGGER = logging.getLogger(__name__)
 
 
 def as_int(value: Any) -> int | None:
@@ -110,8 +115,8 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
 
     @property
     def available(self) -> bool:
-        # An offline heater's last reading is stale; don't show it as current.
-        return super().available and not self.offline
+        # An offline or unreadable heater's last reading is stale; don't show it as current.
+        return super().available and self.coordinator.has_reading(self._serial)
 
     def _already(self, fields: tuple[str, ...], shows_it: bool) -> bool:
         """True if the heater already shows what a command asks for, and that's current.
@@ -120,7 +125,35 @@ class ThermowattEntity(CoordinatorEntity[ThermowattCoordinator]):
         """
         return shows_it and self.coordinator.state_is_current(self._serial, fields)
 
+    async def _async_command(self, command: Callable[[], Awaitable[None]]) -> None:
+        """Run a command (check, send, show) alone for its heater, and to its end.
+
+        An automation can be stopped while its request is on the way (restart
+        mode). The request can't be taken back, so the command finishes in a
+        task of its own, and the next one waits for it and sees its result.
+        One that hasn't started yet is dropped.
+        """
+        abandoned = False
+
+        async def run() -> None:
+            async with self.coordinator.command_lock(self._serial):
+                if not abandoned:
+                    await command()
+
+        def log_result(task: asyncio.Task) -> None:
+            if not task.cancelled() and (err := task.exception()):
+                _LOGGER.debug("A command whose automation was stopped failed: %s", err)
+
+        task = self.coordinator.config_entry.async_create_task(self.hass, run(), f"{DOMAIN} command")
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            abandoned = True
+            task.add_done_callback(log_result)
+            raise
+
     async def _async_send(self, func, *args) -> None:
+        """Send one request of a command (see _async_command); errors raise."""
         flags = as_int(self.status.get("WaterHeaterSts"))
         if flags is not None and not flags & REMOTE_CONTROL_BIT:
             # The knob isn't in its Wi-Fi position: the heater ignores remote

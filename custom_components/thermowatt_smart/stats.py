@@ -17,11 +17,26 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
-from . import ThermowattCoordinator
-from .api import ThermowattApiError, ThermowattAuthError, ThermowattRateLimitError
+from . import ThermowattCoordinator, retry_wait
+from .api import ThermowattApiError, ThermowattAuthError, ThermowattDeviceOfflineError, ThermowattRateLimitError
 from .const import DOMAIN, HEATING_BIT, STATS_FALLBACK_INTERVAL, STATS_MIN_INTERVAL
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# Failed reads in a row after which a new month is counted without the
+# previous one's last minutes.
+PREV_MONTH_TRIES = 3
+
+
+def month_is_older(month: str, than: str) -> bool:
+    """Whether a records month ("2026-12") comes before another; False if unreadable."""
+    try:
+        year, number = map(int, month.split("-")[:2])
+        other_year, other_number = map(int, than.split("-")[:2])
+    except ValueError:
+        return False
+    return (year, number) < (other_year, other_number)
 
 
 def heating_minutes(result: dict[str, Any]) -> int | None:
@@ -76,6 +91,9 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         # triggers one read of the previous one. Kept by the sensors, once
         # they have counted it.
         self.known_month: dict[str, str] = {}
+        # Reads that failed in a row, per heater, and when it's asked again.
+        self._failures: dict[str, int] = {}
+        self._retry_at: dict[str, datetime] = {}
 
     @callback
     def async_status_updated(self) -> None:
@@ -84,7 +102,7 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             return  # a failed poll, or a command shown without a poll
         self._seen_poll = self.status.polls
         for serial, reading in (self.status.data or {}).items():
-            if serial in self.status.offline:
+            if not self.status.has_reading(serial):
                 continue
             try:
                 flags = int(float(reading.get("WaterHeaterSts")))
@@ -92,7 +110,7 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
                 continue
             if flags & HEATING_BIT:
                 self._heating_seen = True
-        if self._reading or self.status.rate_limited:
+        if self._reading or self.status.rate_limited or not any(map(self._ready, self.status.devices)):
             return
         since = dt_util.utcnow() - self._last_read
         due = since >= timedelta(seconds=STATS_FALLBACK_INTERVAL) or (
@@ -103,6 +121,14 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
             self.config_entry.async_create_background_task(
                 self.hass, self._async_read(), f"{DOMAIN} heating records"
             )
+
+    def _ready(self, serial: str) -> bool:
+        """Whether to read this heater: it answers, and isn't waiting after failed reads."""
+        now = dt_util.utcnow()
+        return self.status.has_reading(serial) and now >= self._retry_at.get(serial, now)
+
+    async def async_request_refresh(self) -> None:
+        """Do nothing for homeassistant.update_entity: reads follow the status polls, when due."""
 
     async def _async_read(self) -> None:
         try:
@@ -119,23 +145,36 @@ class ThermowattStatsCoordinator(DataUpdateCoordinator[dict[str, dict]]):
         client = self.status.client
         data: dict[str, dict] = {}
         error: ThermowattApiError | None = None
+        now = dt_util.utcnow()
         for serial in self.status.devices:
-            if serial in self.status.offline:
+            if not self._ready(serial):
                 continue
             try:
                 month = client.get_stats(serial, "lastmonth")
                 prev = None
                 known = self.known_month.get(serial)
-                if known is not None and month.get("reference") not in (None, known):
+                reference = month.get("reference")
+                if known is not None and isinstance(reference, str) and reference != known and (
+                    not month_is_older(reference, known)
+                ):
                     # If this fails, neither is counted: the next read tries
                     # both again, so the old month's last minutes aren't lost.
-                    prev = client.get_stats(serial, "prevmonth")
+                    # Not forever: without them the new month still counts.
+                    if self._failures.get(serial, 0) < PREV_MONTH_TRIES:
+                        prev = client.get_stats(serial, "prevmonth")
             except (ThermowattRateLimitError, ThermowattAuthError) as err:
                 return data, err
-            except ThermowattApiError as err:
-                _LOGGER.debug("Couldn't read the heating records of %s: %s", serial, err)
+            except ThermowattDeviceOfflineError as err:
                 error = err
                 continue
+            except ThermowattApiError as err:
+                _LOGGER.debug("Couldn't read the heating records of %s: %s", serial, err)
+                self._failures[serial] = self._failures.get(serial, 0) + 1
+                self._retry_at[serial] = now + timedelta(seconds=retry_wait(self._failures[serial]))
+                error = err
+                continue
+            self._failures.pop(serial, None)
+            self._retry_at.pop(serial, None)
             data[serial] = {"month": month, "prev": prev}
         return data, error
 

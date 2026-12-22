@@ -183,6 +183,12 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
         super()._handle_coordinator_update()
 
     async def async_set_temperature(self, **kwargs: Any) -> None:
+        await self._async_command(lambda: self._async_change_temperature(**kwargs))
+
+    async def async_set_operation_mode(self, operation_mode: str) -> None:
+        await self._async_command(lambda: self._async_change_mode(operation_mode))
+
+    async def _async_change_temperature(self, **kwargs: Any) -> None:
         """Set the manual setpoint, switching to manual in the same request.
 
         With operation_mode "manual" (or already in manual) this is one POST
@@ -224,7 +230,7 @@ class ThermowattWaterHeater(*_COMPAT_BASES, ThermowattEntity, WaterHeaterEntity)
             {"Cmd": str(MODE_CMD["manual"]), "T_SetPoint": str(temp), "T_dsrd": str(temp)}
         )
 
-    async def async_set_operation_mode(self, operation_mode: str) -> None:
+    async def _async_change_mode(self, operation_mode: str) -> None:
         setpoint = self._manual_setpoint
         if operation_mode == "manual" and setpoint is None:
             # Manual needs a temperature; don't send a made-up one.

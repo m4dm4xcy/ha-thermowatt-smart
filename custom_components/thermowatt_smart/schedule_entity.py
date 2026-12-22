@@ -7,7 +7,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.exceptions import ServiceValidationError
 
 from .entity import ThermowattEntity, as_int
-from .schedule import HeaterSchedule, scheduled_of
+from .schedule import HeaterSchedule, comfort_of, remembered
 
 
 class ThermowattScheduleEntity(ThermowattEntity):
@@ -30,11 +30,10 @@ class ThermowattScheduleEntity(ThermowattEntity):
 
     def scheduled_temperature(self, schedule: HeaterSchedule) -> int | None:
         """The on hours' temperature: from the schedule, else remembered, else /status's Tmsch."""
-        value = scheduled_of(schedule.days) or schedule.scheduled
+        value = remembered(schedule.days, schedule)
         if value is None:
             tmsch = as_int(self.status.get("Tmsch"))
-            comfort = min(min(day) for day in schedule.days)
-            value = tmsch if tmsch is not None and tmsch > comfort else None
+            value = tmsch if tmsch is not None and tmsch > comfort_of(schedule.days) else None
         return value
 
     async def _async_write(
@@ -42,12 +41,17 @@ class ThermowattScheduleEntity(ThermowattEntity):
     ) -> None:
         """Save a changed schedule (and T comfort first, if given), then show it."""
         schedule = self.coordinator.schedule
-        async with schedule.write_lock(self._serial):
+
+        async def write() -> None:
             try:
                 await self._async_send(schedule.write_job(self._serial, change, comfort))
             finally:
                 # Also after a failure: the job may have read a newer copy.
                 schedule.async_written()
+
+        # One at a time: each change is made to the whole week, so changes
+        # made at once would undo each other.
+        await self._async_command(write)
 
 
 def refuse(message: str) -> ServiceValidationError:
